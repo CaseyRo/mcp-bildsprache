@@ -533,7 +533,7 @@ class TestDefaultModelSplit:
             tmp_path, monkeypatch, prompt="teapot", model="gpt-image-2.5-sunburst"
         )
         assert mock_provider.await_args.kwargs["model"] == "gpt-image-2.5-sunburst"
-        assert result["model_reason"] == "explicit model"
+        assert result["model_reason"] == "explicit model; 0 reference photos in"
         result, _ = await self._run(
             tmp_path, monkeypatch, prompt="portrait", model="gpt-image-2.5-flare",
             reference_images=[b"ref"],

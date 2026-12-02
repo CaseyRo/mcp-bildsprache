@@ -223,11 +223,17 @@ class TestResolveIdentityForCall:
         names = [p.name for p in got]
         assert names == ["casey-1.webp"]
 
-    def test_true_does_not_override_person_excluding_marker(self, tmp_path: Path):
+    def test_true_overrides_person_excluding_marker(self, tmp_path: Path):
+        # COS-470: "no logos" dropped Sien and Fimme despite include_dogs=True.
         pack = _make_pack(tmp_path)
-        assert resolve_identity_for_call(
-            pack, "a flat icon of a coffee cup", include_dogs=True
-        ) == []
+        got = resolve_identity_for_call(
+            pack, "Casey and the dogs at a desk, no logos", include_dogs=True
+        )
+        assert [p.name for p in got] == ["dog-1-1.webp", "dog-2-1.webp"]
+
+    def test_marker_still_drops_slots_left_on_none(self, tmp_path: Path):
+        pack = _make_pack(tmp_path)
+        assert resolve_identity_for_call(pack, "a flat icon of Casey") == []
 
     def test_dog_slots_come_from_manifest_tags(self, tmp_path: Path):
         manifest = {
@@ -291,9 +297,9 @@ class TestIncludePeople:
         assert self._names(pack, self.STILL_LIFE, include_people=True) == ["casey-1.webp"]
         assert self._names(pack, "portrait of Casey", include_people=False) == []
 
-    def test_true_does_not_override_person_excluding_marker(self, tmp_path: Path):
+    def test_true_overrides_person_excluding_marker(self, tmp_path: Path):
         pack = _make_pack(tmp_path)
-        assert self._names(pack, "a flat icon of Casey", include_people=True) == []
+        assert self._names(pack, "a flat icon of Casey", include_people=True) == ["casey-1.webp"]
 
 
 class TestSpreadAcrossSlots:
