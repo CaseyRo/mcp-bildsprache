@@ -279,15 +279,15 @@ def resolve_identity_for_call(
     is a person slot and follows ``include_people``, which falls back to
     :func:`people_hint` when None. Per override: ``None`` → manifest rules,
     ``True`` → force the slots in, ``False`` → drop them. Person-excluding
-    markers ("icon", "logo", ...) still win: no refs at all.
+    markers ("icon", "logo", ...) drop every slot left on ``None`` and the
+    prompt-word hint, but an explicit ``True`` wins: "no logos" with
+    ``include_dogs=True`` still sends the dogs (COS-470).
     """
-    base = resolve_identity(pack, prompt)
-    if include_people is None:
+    base = resolve_identity(pack, prompt)  # [] when a marker is present
+    if include_people is None and not _prompt_has_person_excluding_marker(prompt):
         include_people = people_hint(prompt)[0]
     if include_dogs is None and include_people is None:
         return base
-    if not base and _prompt_has_person_excluding_marker(prompt):
-        return []
 
     base_set = set(base)
     result: list[Path] = []

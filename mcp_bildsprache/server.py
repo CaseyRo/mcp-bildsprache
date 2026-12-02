@@ -1360,6 +1360,9 @@ async def generate_image(
     else:
         specific_model = model or GIF_MODELS[0]
         model_reason = f"{output} on request: " + ("explicit model" if model else "gpt-image-2.6-flare default")
+    if output == "raster":
+        # Visible count, so a silent drop of the identity refs shows (COS-470).
+        model_reason += f"; {len(refs_bytes)} reference photos in"
     if quality is not None or transparent:
         if selected_provider != "openai":
             raise ToolError("quality and transparent apply to OpenAI models only")
