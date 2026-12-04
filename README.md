@@ -38,7 +38,7 @@ docker compose up -d --build
 | --- | --- | --- |
 | `OPENAI_API_KEY` | empty | OpenAI key for raster images |
 | `GEMINI_API_KEY` | empty | Gemini key for diagrams, and raster by explicit hint |
-| `BFL_API_KEY` | empty | Black Forest Labs key for `edit_image` (FLUX 3) |
+| `BFL_API_KEY` | empty | Black Forest Labs key for `edit_image` (FLUX 3 and FLUX 3.1) |
 | `OPENAI_IMAGE_MODEL` | empty | Force one OpenAI model; empty lets the server choose per call |
 | `TRANSPORT` | `stdio` | `stdio` or `http` (the Docker image uses `http`) |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address and port |
@@ -66,7 +66,7 @@ Stdio mode has no auth. HTTP mode refuses to start without `MCP_BILDSPRACHE_API_
 | --- | --- |
 | `generate_image` | Render an image with the brand preset for `context`, sized for `platform` or explicit `dimensions`. Optional `model`, `quality`, `transparent`, `register`, `presets` (`"<register>/<platform>"` shortcut, e.g. `professional/blog-hero`), `reference_images`, `raw`, `background`. Returns a result or a job handle. |
 | `generate_diagram` | Render a flow, sequence or state diagram from `prompt` or `mermaid` source. Gemini by default, OpenAI with `model_hint="openai"`. Returns a result or a job handle. |
-| `edit_image` | Change one thing in an existing image and keep the rest, with FLUX 3. Takes a stored image (`hosted_url` or storage path) or any https URL, an `instruction`, and optional bounding-box `regions` on a 0-1000 grid. Stores the edit as a new image; returns a result or a job handle. |
+| `edit_image` | Change one thing in an existing image and keep the rest. An edit with `regions` on a stored image runs on FLUX 3.1 in 7 to 10 seconds; every other edit runs on FLUX 3. Takes a stored image (`hosted_url` or storage path) or any https URL, an `instruction`, and optional bounding-box `regions` on a 0-1000 grid. Stores the edit as a new image; returns a result or a job handle. |
 | `get_image_result` | Fetch or long-poll the result of a pending render by `job_id`. Reads local state only. |
 | `generate_prompt` | Return the engineered prompt without calling a provider |
 | `list_models` | Active providers and models, disabled providers, diagram support, whether reference packs are loaded |
@@ -91,6 +91,66 @@ Pass `background=true` to always get the job handle immediately. Results are als
 ### Usage telemetry
 
 A small middleware (`usage.py`) writes one JSON line per tool call to stderr with the server name, tool name, duration, outcome and protocol version. It never logs arguments or results.
+
+## Examples: region edits
+
+Every picture below came out of `edit_image` with `regions` on a stored 1200x1200 image. The pictures are AI-generated: the sources with gpt-image-2.5-sunburst, the edits with flux-3.1-image.
+
+### One box, nine edits: a fire that burns
+
+![A wood stove whose flames change shape from frame to frame while the room stays still](https://raw.githubusercontent.com/CaseyRo/mcp-bildsprache/main/docs/examples/fire.gif)
+
+Nine calls on the same source, each asking for a different flame shape inside one box on the stove's glass. Played in a row with the source, they loop. Each call took 7 to 10 seconds.
+
+```json
+{
+  "image": "casey/stove-1200x1200.webp",
+  "instruction": "Only the flames of the fire behind the stove's glass <fire_1> change: two flame tongues now, the left one taller. The logs, the glass, the stove and the room stay exactly as they are.",
+  "regions": [
+    {"id": "fire_1", "box": [780, 560, 945, 740], "desc": "a wood fire behind the stove's glass door, two flame tongues over the same logs, the left one taller"}
+  ]
+}
+```
+
+A region of `kind: "edit"` (the default) is sent with a mask, so outside the box each frame is the source picture: the mean difference is 0.09 on a scale of 0 to 255, which is the WebP re-encoding. Inside the box the model redraws more than it is asked to. The logs shift by about 3 of 255 from frame to frame, which shows as a slight twitch in the loop above.
+
+### One source, three positions: a lid that closes
+
+![A laptop on a desk whose lid goes down in three steps and comes back up](https://raw.githubusercontent.com/CaseyRo/mcp-bildsprache/main/docs/examples/lid.gif)
+
+Three calls on the picture of the open laptop: a quarter down, halfway, almost shut. The box covers the laptop and a margin around it.
+
+```json
+{
+  "image": "casey/desk-1200x1200.webp",
+  "instruction": "Lower only the screen of the laptop <laptop_1>. The laptop is still seen straight from the front and its keyboard base does not move, turn or grow. The screen lid leans forward toward the viewer, halfway closed, so the lit cream screen is seen foreshortened as a band half as tall as before. The desk and everything else stay exactly as they are.",
+  "regions": [
+    {"id": "laptop_1", "box": [350, 420, 575, 600], "desc": "a generic unbranded laptop seen straight from the front, its screen lid halfway closed at about 45 degrees, the blank cream screen lit and foreshortened to a band half as tall"}
+  ]
+}
+```
+
+The quarter step took two tries. The first came back with the screen turned sideways and floating. The second said what must stay level and where the hinge is.
+
+### When not to mask: a lamp that moves
+
+![Three pictures of a desk at dusk: the lamp left of centre, the lamp moved with two visible rectangles on the wall, the lamp moved cleanly](https://raw.githubusercontent.com/CaseyRo/mcp-bildsprache/main/docs/examples/lamp-move.jpg)
+
+Left: the source. Middle: the lamp moved to the right with a mask over both boxes. The mask locks every pixel outside them, so the lamp's glow cannot follow: the old place goes dark as a rectangle and the new place glows as one. Right: the same move without a mask.
+
+`edit_image` never makes the middle picture. A region of `kind: "move"` or `"add"` goes without a mask, so light and shadow can adapt, at the price of small changes elsewhere (about 1 of 255 here). The middle picture was made by calling FLUX 3.1 directly, to show why.
+
+```json
+{
+  "image": "casey/desk-1200x1200.webp",
+  "instruction": "Move the round globe pendant lamp <lamp_1> to the right, so it hangs between the picture frame and the window.",
+  "regions": [
+    {"id": "lamp_1", "kind": "move", "box": [274, 0, 394, 293], "to": [500, 0, 620, 293], "desc": "round globe pendant lamp on a thin cord, glowing warm"}
+  ]
+}
+```
+
+Use `kind: "edit"` when the change stays inside its box. When it throws light or shadow, draw the box around everything that may change, or use `"move"` or `"add"`.
 
 ## Brands and reference images
 
