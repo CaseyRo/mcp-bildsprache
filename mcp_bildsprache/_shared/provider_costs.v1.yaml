@@ -116,6 +116,22 @@ bfl:
     mode: per-image
     kind: image
     usd: 0.607
+  # FLUX 3.1 Image (launched 2026-12-03), quality mode, list prices from the
+  # docs.bfl.ai release notes, 2026-12-04. Backs bildsprache's region edits
+  # (COS-513). Billed at the nearest megapixel tier of the output; launch
+  # discounts (50% to 17 Dec, 25% to 31 Dec 2026) are not modelled.
+  flux-3.1-image-1mp:
+    mode: per-image
+    kind: image
+    usd: 0.030
+  flux-3.1-image-2mp:
+    mode: per-image
+    kind: image
+    usd: 0.042
+  flux-3.1-image-4mp:
+    mode: per-image
+    kind: image
+    usd: 0.060
   flux-pro-1.1:                       # legacy fallback — retained for now
     mode: per-image
     kind: image

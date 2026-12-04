@@ -1768,7 +1768,7 @@ class TestGenerateDiagramTool:
 
 
 class TestEditImage:
-    """edit_image end to end: source resolution → FLUX 3 (mocked) → stored edit."""
+    """edit_image end to end: source resolution → FLUX 3 / 3.1 (mocked) → stored edit."""
 
     @pytest.fixture
     def env(self, tmp_path: Path, monkeypatch):
@@ -1787,10 +1787,14 @@ class TestEditImage:
         (tmp_path / "casey" / "kitchen-1600x900.webp").write_bytes(buf.getvalue())
 
         mock = AsyncMock(return_value=_fake_provider_result(model="flux-3-image"))
-        with patch("mcp_bildsprache.server.edit_flux3", mock):
+        mock.v31 = AsyncMock(return_value=_fake_provider_result(model="flux-3.1-image"))
+        with (
+            patch("mcp_bildsprache.server.edit_flux3", mock),
+            patch("mcp_bildsprache.server.edit_flux31", mock.v31),
+        ):
             yield tmp_path, mock
 
-    async def test_edits_stored_image_and_keeps_source_size(self, env):
+    async def test_region_edit_of_stored_image_runs_on_flux31(self, env):
         from mcp_bildsprache.models import EditRegion
         from mcp_bildsprache.server import edit_image
 
@@ -1801,16 +1805,20 @@ class TestEditImage:
             regions=[EditRegion(id="mug_1", box=[100, 200, 300, 400], desc="a green mug")],
         ))
 
-        prompt, source = mock.await_args.args
-        assert prompt.startswith("In <ref_image_0>, make <mug_1> green")
-        assert '"tgt_bbox": [200, 100, 400, 300]' in prompt
+        mock.assert_not_awaited()
+        prompt, source, regions = mock.v31.await_args.args
+        # FLUX 3.1 takes the boxes as a request field, not as rows in the prompt.
+        assert prompt.splitlines() == [
+            "In <ref_image_0>, make <mug_1> green",
+            "Keep the rest of the image exactly unchanged.",
+        ]
         assert source == (tmp_path / "casey" / "kitchen-1600x900.webp").read_bytes()
-        assert mock.await_args.kwargs == {"width": 1600, "height": 900}
+        assert [(r.id, r.box, r.kind) for r in regions] == [("mug_1", (100, 200, 300, 400), "edit")]
 
         assert result["hosted_url"].startswith("https://img.cdit-works.de/casey/edit-make-mug-1-green")
         assert result["dimensions"] == "1600x900"
         assert result["brand_context"] == "casey"
-        assert result["model"] == "flux-3-image"
+        assert result["model"] == "flux-3.1-image"
         assert result["source_image"] == "https://img.cdit-works.de/casey/kitchen-1600x900.webp"
         attribution = result["ai_attribution"]
         assert attribution["provider"] == "bfl"
@@ -1823,6 +1831,24 @@ class TestEditImage:
         ledger = [json.loads(line) for line in (tmp_path / "ledger.jsonl").read_text().splitlines()]
         assert ledger[-1]["outcome"] == "success"
         assert ledger[-1]["provider"] == "bfl"
+
+    async def test_edit_without_regions_or_with_dimensions_stays_on_flux3(self, env):
+        from mcp_bildsprache.models import EditRegion
+        from mcp_bildsprache.server import edit_image
+
+        _, mock = env
+        region = EditRegion(id="mug_1", box=[100, 200, 300, 400], desc="a green mug")
+        plain = _d(await edit_image(image="casey/kitchen-1600x900.webp", instruction="remove the lamp"))
+        resized = _d(await edit_image(
+            image="casey/kitchen-1600x900.webp", instruction="Make <mug_1> green",
+            regions=[region], dimensions="1200x1200",
+        ))
+
+        mock.v31.assert_not_awaited()
+        assert plain["model"] == resized["model"] == "flux-3-image"
+        # The FLUX 3 prompt still carries the region rows.
+        assert '"tgt_bbox": [200, 100, 400, 300]' in mock.await_args.args[0]
+        assert mock.await_args.kwargs == {"width": 1200, "height": 1200}
 
     async def test_external_url_is_passed_through_at_output_size(self, env):
         from mcp_bildsprache.server import edit_image

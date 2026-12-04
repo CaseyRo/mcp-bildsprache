@@ -178,7 +178,9 @@ class EditImageResult(BaseModel):
         default=None, description="Public URL of the edited WebP, or omitted on a pending job handle."
     )
     source_image: str | None = Field(default=None, description="The image that was edited.")
-    model: str | None = Field(default=None, description="Always 'flux-3-image'.")
+    model: str | None = Field(
+        default=None, description="'flux-3.1-image' for a region edit of a stored image, else 'flux-3-image'."
+    )
     cost_estimate: str | None = Field(default=None, description="Human display cost (e.g. '€0.0442').")
     brand_context: str | None = Field(default=None, description="Brand directory the edit is stored under.")
     dimensions: str | None = Field(default=None, description="Final image dimensions as 'WxH'.")

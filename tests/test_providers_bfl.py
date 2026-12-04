@@ -1,4 +1,4 @@
-"""Tests for providers/bfl.py — FLUX 3 edit path.
+"""Tests for providers/bfl.py — FLUX 3 and FLUX 3.1 edit paths.
 
 Covers: prompt composition (tags, keep clause, region rows, BFL box order),
 resolution/aspect mapping, the submit → poll → download flow, failure
@@ -18,12 +18,17 @@ from pytest_httpx import HTTPXMock
 from mcp_bildsprache.providers import bfl
 from mcp_bildsprache.providers.bfl import (
     FLUX3_URL,
+    FLUX31_URL,
     BFLError,
     Region,
+    build_mask,
     closest_aspect_ratio,
     compose_edit_prompt,
     edit_flux3,
+    edit_flux31,
+    flux31_tier,
     resolution_for,
+    takes_flux31,
 )
 
 POLL_URL = "https://api.bfl.ai/v1/get_result?id=job-1"
@@ -102,8 +107,8 @@ class TestSizing:
         assert closest_aspect_ratio(w, h) == token
 
 
-def _ok_flow(httpx_mock: HTTPXMock, *, pending: int = 1) -> None:
-    httpx_mock.add_response(method="POST", url=FLUX3_URL, json={"id": "job-1", "polling_url": POLL_URL})
+def _ok_flow(httpx_mock: HTTPXMock, *, pending: int = 1, url: str = FLUX3_URL) -> None:
+    httpx_mock.add_response(method="POST", url=url, json={"id": "job-1", "polling_url": POLL_URL})
     for _ in range(pending):
         httpx_mock.add_response(method="GET", url=POLL_URL, json={"id": "job-1", "status": "Pending"})
     httpx_mock.add_response(
@@ -187,3 +192,93 @@ async def test_webp_source_is_sent_as_png(httpx_mock: HTTPXMock) -> None:
     with Image.open(io.BytesIO(sent)) as img:
         assert img.format == "PNG"
         assert img.size == (32, 16)
+
+
+def _png(size: tuple[int, int]) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, color=(1, 2, 3)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TestFlux31:
+    """FLUX 3.1 region edits (COS-513)."""
+
+    EDIT = Region(id="fire_1", box=(500, 250, 750, 500), desc="two flames")
+    KEEP = Region(id="sofa_1", box=(0, 0, 100, 100), desc="grey sofa", kind="keep")
+    MOVE = Region(id="lamp_1", box=(0, 0, 250, 250), desc="lamp", kind="move", to=(500, 0, 750, 250))
+
+    def test_mask_is_white_in_edit_boxes_only(self) -> None:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(build_mask((400, 200), [self.EDIT, self.KEEP]))) as mask:
+            assert mask.size == (400, 200)
+            assert mask.getpixel((250, 75)) == 255  # inside the edit box (200-300 x 50-100)
+            assert mask.getpixel((199, 75)) == 0  # just left of it
+            assert mask.getpixel((20, 10)) == 0  # the keep box stays locked
+
+    @pytest.mark.parametrize(
+        ("w", "h", "tier"),
+        [(1200, 630, "1mp"), (1200, 1200, "1mp"), (1080, 1350, "1mp"), (2400, 800, "2mp"), (2048, 2048, "4mp")],
+    )
+    def test_tier_is_the_nearest_megapixel(self, w: int, h: int, tier: str) -> None:
+        # 1200x1200 and 2400x800 were quoted at 1 MP and 2 MP on 2026-12-04.
+        assert flux31_tier(w, h) == tier
+
+    def test_takes_region_edits_within_the_priced_area(self) -> None:
+        assert takes_flux31(1200, 1200, [self.EDIT])
+        assert takes_flux31(1200, 1200, [self.KEEP, self.MOVE])
+        assert not takes_flux31(1200, 1200, [])
+        assert not takes_flux31(1200, 1200, [self.KEEP])  # nothing may change
+        assert not takes_flux31(512, 288, [self.EDIT])  # under 0.25 MP
+        assert not takes_flux31(3840, 2160, [self.EDIT])  # over 4.19 MP
+
+    async def test_edit_region_sends_mask_boxes_and_exact_size(self, httpx_mock: HTTPXMock) -> None:
+        _ok_flow(httpx_mock, pending=0, url=FLUX31_URL)
+        source = _png((400, 200))
+        result = await edit_flux31("In <ref_image_0>, change <fire_1>", source, [self.EDIT])
+
+        body = json.loads(httpx_mock.get_requests(method="POST")[0].content)
+        assert body["images"] == [base64.b64encode(source).decode()]
+        assert base64.b64decode(body.pop("mask")) == build_mask((400, 200), [self.EDIT])
+        del body["images"]
+        assert body == {
+            "prompt": "In <ref_image_0>, change <fire_1>",
+            # [left, top, right, bottom] on 0-1000 → [y0, x0, y1, x1] on 0-1
+            "bounding_boxes": [{
+                "id": "fire_1", "desc": "two flames", "from": "target",
+                "src_bbox": None, "tgt_bbox": [0.25, 0.5, 0.5, 0.75],
+            }],
+            # exact pixels, never resolution=match_first_image (billed at the 4K price)
+            "width": 400,
+            "height": 200,
+            "mode": "quality",
+            "output_format": "png",
+        }
+        assert result.model == "flux-3.1-image"
+        assert result.cost_model == "flux-3.1-image-1mp"
+        assert result.cost_estimate == "$0.03"
+        assert result.revised_prompt == "expanded"
+
+    async def test_move_goes_without_mask(self, httpx_mock: HTTPXMock) -> None:
+        _ok_flow(httpx_mock, pending=0, url=FLUX31_URL)
+        await edit_flux31("In <ref_image_0>, move <lamp_1>", _png((400, 400)), [self.MOVE])
+        body = json.loads(httpx_mock.get_requests(method="POST")[0].content)
+        assert "mask" not in body
+        assert body["bounding_boxes"] == [{
+            "id": "lamp_1", "desc": "lamp", "from": "ref_image_0",
+            "src_bbox": [0.0, 0.0, 0.25, 0.25], "tgt_bbox": [0.0, 0.5, 0.25, 0.75],
+        }]
+
+    def test_prompt_without_rows(self) -> None:
+        prompt = compose_edit_prompt("Remove the lamp", [self.EDIT], rows=False)
+        assert prompt.splitlines() == [
+            "In <ref_image_0>, remove the lamp",
+            "Regions: <fire_1> two flames.",
+            "Keep the rest of the image exactly unchanged.",
+        ]

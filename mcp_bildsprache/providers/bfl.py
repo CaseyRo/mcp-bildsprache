@@ -1,8 +1,13 @@
-"""Black Forest Labs FLUX 3 Image provider — edit path only.
+"""Black Forest Labs FLUX provider — edit path only.
 
 Backs ``edit_image``: one source image plus an instruction (optionally with
 bounding-box regions) in, an edited image out. ``generate_image`` does not
 dispatch here; FLUX hints there are still rejected by ``route_model``.
+
+Two models (COS-513): a region edit of a stored image at its own size runs on
+FLUX 3.1 (:func:`edit_flux31`, about 7 s); every other edit runs on FLUX 3
+(:func:`edit_flux3`), which followed large instruction-only rewrites better
+in the 2026-12-04 bake-off.
 
 API (docs.bfl.ai, FLUX 3 Image, launched 2026-10-01): ``POST /v1/flux-3-image``
 with an ``x-key`` header returns ``{id, polling_url}``; poll until ``status``
@@ -41,6 +46,13 @@ FLUX3_URL = "https://api.bfl.ai/v1/flux-3-image"
 # only feeds the legacy "$x" cost string. ``1.5k`` is unpriced on the pricing
 # page, so it is never chosen.
 RESOLUTION_USD: dict[str, float] = {"1k": 0.048, "2k": 0.100, "4k": 0.607}
+
+FLUX31_MODEL = "flux-3.1-image"
+FLUX31_URL = "https://api.bfl.ai/v1/flux-3.1-image"
+# USD list price per image in ``quality`` mode by billed megapixel tier
+# (docs.bfl.ai release notes, 2026-12-04). Launch discounts (50% to 17 Dec,
+# 25% to 31 Dec 2026) are not modelled, so December figures read high.
+FLUX31_USD: dict[str, float] = {"1mp": 0.030, "2mp": 0.042, "4mp": 0.060}
 
 # Output aspect ratios FLUX 3 accepts (besides "auto").
 _ASPECT_RATIOS: dict[str, float] = {
@@ -106,12 +118,15 @@ def _row(region: Region) -> dict:
             "desc": region.desc, "kind": "new"}
 
 
-def compose_edit_prompt(instruction: str, regions: list[Region] | None = None) -> str:
-    """Build the FLUX 3 edit prompt: instruction, keep-clause, then region rows.
+def compose_edit_prompt(
+    instruction: str, regions: list[Region] | None = None, *, rows: bool = True
+) -> str:
+    """Build the edit prompt: instruction, keep-clause, then region rows.
 
-    BFL has no field for boxes; they go into the prompt as ``<id>`` tags plus a
-    JSON array of rows. Regions the instruction doesn't tag are named after it
-    so every row is referenced.
+    FLUX 3 has no field for boxes; they go into the prompt as ``<id>`` tags plus
+    a JSON array of rows. Regions the instruction doesn't tag are named after it
+    so every row is referenced. ``rows=False`` leaves the JSON array out, for
+    FLUX 3.1, which takes the boxes as a request field.
     """
     text = instruction.strip()
     if not text.lower().startswith("in <ref_image_0>"):
@@ -122,9 +137,62 @@ def compose_edit_prompt(instruction: str, regions: list[Region] | None = None) -
         if untagged:
             lines.append("Regions: " + "; ".join(f"<{r.id}> {r.desc}" for r in untagged) + ".")
     lines.append("Keep the rest of the image exactly unchanged.")
-    if regions:
+    if regions and rows:
         lines.append(json.dumps([_row(r) for r in regions]))
     return "\n".join(lines)
+
+
+def _row31(region: Region) -> dict:
+    """FLUX 3.1 ``bounding_boxes`` entry: the FLUX 3 row with boxes on a 0-1 scale."""
+    row = _row(region)
+
+    def unit(box: list[int] | None) -> list[float] | None:
+        return [v / 1000 for v in box] if box else None
+
+    return {
+        "id": row["id"],
+        "desc": row["desc"],
+        "from": row["from"] or "target",
+        "src_bbox": unit(row["src_bbox"]),
+        "tgt_bbox": unit(row["tgt_bbox"]),
+    }
+
+
+def build_mask(size: tuple[int, int], regions: list[Region]) -> bytes:
+    """Black-and-white PNG for FLUX 3.1: ``edit`` boxes white, the rest black.
+
+    White may change; black comes back pixel for pixel (measured difference to
+    the source: 0.0).
+    """
+    width, height = size
+    mask = Image.new("L", size, 0)
+    for region in regions:
+        if region.kind == "edit":
+            left, top, right, bottom = region.box
+            mask.paste(
+                255,
+                (left * width // 1000, top * height // 1000, right * width // 1000, bottom * height // 1000),
+            )
+    buf = io.BytesIO()
+    mask.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def takes_flux31(width: int, height: int, regions: list[Region]) -> bool:
+    """Whether a region edit at ``width x height`` runs on FLUX 3.1."""
+    # shortcut: sources over 4.19 MP stay on FLUX 3 (untested on 3.1), add the 8/12/16 MP rows to lift it
+    return any(r.kind != "keep" for r in regions) and 250_000 <= width * height <= 4_194_304
+
+
+def flux31_tier(width: int, height: int) -> str:
+    """Billed tier: BFL rounds to the nearest (1200x1200 = 1.44 MP is quoted at 1 MP)."""
+    mp = width * height / 1_000_000
+    return min(FLUX31_USD, key=lambda tier: abs(mp - int(tier[0])))
+
+
+def cost_model_31(tier: str) -> str:
+    """Cost-table row for a FLUX 3.1 tier (``bfl.flux-3.1-image-<tier>``)."""
+    return f"{FLUX31_MODEL}-{tier}"
 
 
 def resolution_for(width: int, height: int) -> str:
@@ -182,10 +250,78 @@ async def edit_flux3(
         # Grounding sends the prompt to web/image search; an edit never needs it.
         "grounding": False,
     }
-    headers = {"Content-Type": "application/json", "x-key": api_key}
+    img, result = await _run_job(FLUX3_URL, payload, api_key)
 
+    usd = RESOLUTION_USD[resolution]
+    return ProviderResult(
+        image_data=img.content,
+        mime_type=img.headers.get("content-type", "image/jpeg").split(";")[0],
+        model=FLUX3_MODEL,
+        cost_estimate=f"${usd}",
+        # FLUX 3 expands the prompt (and may add boxes itself); keep what it ran.
+        revised_prompt=result.get("prompt"),
+        model_version=FLUX3_MODEL,
+        cost_model=cost_model_for(resolution),
+        provenance_flags={"synthid": False, "c2pa": False},
+    )
+
+
+async def edit_flux31(prompt: str, image: bytes, regions: list[Region]) -> ProviderResult:
+    """Region edit with FLUX 3.1 at the source's own size (COS-513).
+
+    When every changing region is an ``edit``, a mask locks all pixels outside
+    the boxes. A ``move`` or ``add`` goes without mask so light and shadow can
+    follow: a masked move left both boxes standing out as rectangles
+    (bake-off 2026-12-04).
+
+    Args:
+        prompt: The edit prompt without region rows
+            (``compose_edit_prompt(..., rows=False)``).
+        image: Source image bytes; the output has the same size.
+        regions: At least one region that is not ``keep``.
+    """
+    api_key = settings.bfl_api_key.get_secret_value()
+    if not api_key:
+        raise BFLError("BFL_API_KEY not configured")
+
+    with Image.open(io.BytesIO(image)) as img:
+        width, height = img.size
+    payload = {
+        "prompt": prompt,
+        "images": [base64.b64encode(_as_jpeg_or_png(image)).decode("ascii")],
+        "bounding_boxes": [_row31(r) for r in regions],
+        # Always exact pixels: resolution="match_first_image" is billed at the
+        # 4K price (14 credits against 1.5 for a 1200x1200 edit).
+        "width": width,
+        "height": height,
+        "mode": "quality",
+        "output_format": "png",
+    }
+    if all(r.kind in ("edit", "keep") for r in regions):
+        payload["mask"] = base64.b64encode(build_mask((width, height), regions)).decode("ascii")
+
+    sample, result = await _run_job(FLUX31_URL, payload, api_key)
+    tier = flux31_tier(width, height)
+    return ProviderResult(
+        image_data=sample.content,
+        mime_type=sample.headers.get("content-type", "image/png").split(";")[0],
+        model=FLUX31_MODEL,
+        cost_estimate=f"${FLUX31_USD[tier]}",
+        revised_prompt=result.get("prompt"),
+        model_version=FLUX31_MODEL,
+        cost_model=cost_model_31(tier),
+        provenance_flags={"synthid": False, "c2pa": False},
+    )
+
+
+async def _run_job(url: str, payload: dict, api_key: str) -> tuple[httpx.Response, dict]:
+    """Submit a job, poll it to ``Ready`` and download the image.
+
+    Returns the image response and the job's ``result`` object.
+    """
+    headers = {"Content-Type": "application/json", "x-key": api_key}
     async with httpx.AsyncClient(timeout=60.0) as client:
-        submit = await _post_with_backoff(client, payload, headers)
+        submit = await _post_with_backoff(client, url, payload, headers)
         job = submit.json()
         polling_url = job.get("polling_url")
         if not polling_url:
@@ -211,19 +347,7 @@ async def edit_flux3(
             raise BFLError(f"bfl: Ready without result.sample: {body}")
         img = await client.get(sample)
         _raise_for_status_with_body(img)
-
-    usd = RESOLUTION_USD[resolution]
-    return ProviderResult(
-        image_data=img.content,
-        mime_type=img.headers.get("content-type", "image/jpeg").split(";")[0],
-        model=FLUX3_MODEL,
-        cost_estimate=f"${usd}",
-        # FLUX 3 expands the prompt (and may add boxes itself); keep what it ran.
-        revised_prompt=result.get("prompt"),
-        model_version=FLUX3_MODEL,
-        cost_model=cost_model_for(resolution),
-        provenance_flags={"synthid": False, "c2pa": False},
-    )
+    return img, result
 
 
 def _as_jpeg_or_png(data: bytes) -> bytes:
@@ -240,11 +364,11 @@ def _as_jpeg_or_png(data: bytes) -> bytes:
 
 
 async def _post_with_backoff(
-    client: httpx.AsyncClient, payload: dict, headers: dict[str, str]
+    client: httpx.AsyncClient, url: str, payload: dict, headers: dict[str, str]
 ) -> httpx.Response:
     """POST the job, retrying 429s (1s/4s/10s + jitter) like the OpenAI provider."""
     for delay in (1.0, 4.0, 10.0, None):
-        response = await client.post(FLUX3_URL, json=payload, headers=headers)
+        response = await client.post(url, json=payload, headers=headers)
         if response.status_code != 429:
             _raise_for_status_with_body(response)
             return response
