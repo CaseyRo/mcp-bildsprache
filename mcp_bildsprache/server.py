@@ -73,11 +73,16 @@ from mcp_bildsprache.presets import (
 )
 from mcp_bildsprache.providers.bfl import (
     FLUX3_MODEL,
+    FLUX31_MODEL,
     Region,
     compose_edit_prompt,
+    cost_model_31,
     cost_model_for,
     edit_flux3,
+    edit_flux31,
+    flux31_tier,
     resolution_for,
+    takes_flux31,
 )
 from mcp_bildsprache.providers.gemini import GEMINI_MAX_CHARACTER_REFS, generate_gemini
 from mcp_bildsprache.providers.openai import GIF_MODELS, generate_openai
@@ -765,12 +770,14 @@ async def _render_edit_job(
     context: str | None,
     params: dict[str, Any],
     est_cost: float | None,
+    regions31: list[Region] | None = None,
 ) -> dict[str, Any]:
-    """Run a FLUX 3 edit, store it, and return the result dict.
+    """Run a FLUX edit, store it, and return the result dict.
 
     Detached-task sibling of :func:`_render_image_job`: same ledger + registry
     contract. ``w``/``h`` are None only for an external source with no
     ``dimensions``; then the edit keeps the provider's output size.
+    ``regions31`` set means a FLUX 3.1 region edit; otherwise FLUX 3.
     """
     registry = _jobs.get_registry()
     latency_ms = _render_clock()
@@ -793,10 +800,13 @@ async def _render_edit_job(
         registry.mark_error(job_id, error=str(e), error_category=category)
 
     try:
-        provider_result = await edit_flux3(edit_prompt, source, width=w, height=h)
+        if regions31 and isinstance(source, bytes):
+            provider_result = await edit_flux31(edit_prompt, source, regions31)
+        else:
+            provider_result = await edit_flux3(edit_prompt, source, width=w, height=h)
     except Exception as e:
-        logger.warning("FLUX 3 edit failed: %s", e)
-        _fail(e, FLUX3_MODEL, est_cost)
+        logger.warning("FLUX edit failed: %s", e)
+        _fail(e, FLUX31_MODEL if regions31 else FLUX3_MODEL, est_cost)
         raise
 
     out_w, out_h = w, h
@@ -1700,12 +1710,19 @@ async def edit_image(
     background: bool = False,
     ctx: Context | None = None,
 ) -> EditImageResult:
-    """[image] Edit an existing image with FLUX 3: change one thing, keep the rest.
+    """[image] Edit an existing image with FLUX: change one thing, keep the rest.
 
     Use this instead of re-generating when an image is nearly right ("make the
-    mug green", "remove the lamp", "move the dog to the left"). FLUX 3 changes
+    mug green", "remove the lamp", "move the dog to the left"). FLUX changes
     what the instruction names and leaves the other pixels as they were. The
     original is never overwritten: the edit is stored as a new image.
+
+    With ``regions`` on a stored image at its own size the edit runs on FLUX 3.1
+    (about 7 s). If every changing region is ``kind="edit"``, the pixels outside
+    the boxes come back identical, so draw each box around everything that may
+    change, light and shadow included. A ``move`` or ``add`` region lets the
+    surroundings adapt. Without regions, with ``dimensions`` or for an external
+    URL the edit runs on FLUX 3 (30-70 s).
 
     Response shape is the same UNION as ``generate_image``: the hosted edit
     inline when it finishes within {sync_wait}s, otherwise ``{job_id, status:
@@ -1730,10 +1747,11 @@ async def edit_image(
         dimensions: Output size as ``WxH``. Defaults to the source size.
         background: Return the job handle immediately instead of waiting.
 
-    Cost: $0.048 per edit up to ~1 MP, $0.10 up to ~4 MP, $0.61 above.
+    Cost: FLUX 3.1 region edit $0.03 around 1 MP, $0.042 around 2 MP, $0.06
+    around 4 MP. FLUX 3: $0.048 up to ~1 MP, $0.10 up to ~4 MP, $0.61 above.
     """
     if not settings.bfl_api_key.get_secret_value():
-        raise ToolError("PROVIDER_UNAVAILABLE: edit_image needs BFL_API_KEY (FLUX 3).")
+        raise ToolError("PROVIDER_UNAVAILABLE: edit_image needs BFL_API_KEY (FLUX).")
     if not instruction.strip():
         raise ToolError("INVALID_INPUT: `instruction` is empty.")
     if regions and len({r.id for r in regions}) != len(regions):
@@ -1781,11 +1799,19 @@ async def edit_image(
         )
         for r in regions or []
     ]
-    edit_prompt = compose_edit_prompt(instruction, flux_regions)
+    # Region edit of a stored image at its own size → FLUX 3.1 (COS-513).
+    use31 = (
+        isinstance(source, bytes) and not dimensions and size is not None
+        and takes_flux31(*size, flux_regions)
+    )
+    model = FLUX31_MODEL if use31 else FLUX3_MODEL
+    edit_prompt = compose_edit_prompt(instruction, flux_regions, rows=not use31)
 
     # No size → edit_flux3 keeps the source framing at the 1k tier.
     est_cost = estimate_cost_eur(
-        provider="bfl", model=cost_model_for(resolution_for(*size) if size else "1k")
+        provider="bfl",
+        model=cost_model_31(flux31_tier(*size)) if use31
+        else cost_model_for(resolution_for(*size) if size else "1k"),
     )
     if not await _confirm_cost(
         ctx, what="Editing this image", estimated_cost_eur=est_cost, provider="bfl"
@@ -1796,7 +1822,7 @@ async def edit_image(
             "source_image": source_url,
             "brand_context": context,
             "dimensions": f"{size[0]}x{size[1]}" if size else None,
-            "model": FLUX3_MODEL,
+            "model": model,
             "estimated_cost_eur": est_cost,
         })
 
@@ -1819,12 +1845,13 @@ async def edit_image(
             context=context,
             params=params,
             est_cost=est_cost,
+            regions31=flux_regions if use31 else None,
         )
 
     dispatched = await _dispatch_and_maybe_wait(
         job_id=job_id,
         coro_factory=_coro_factory,
-        model=FLUX3_MODEL,
+        model=model,
         brand=context,
         dimensions=f"{size[0]}x{size[1]}" if size else "source",
         sync_wait_seconds=sync_wait,
@@ -1970,15 +1997,19 @@ async def list_models() -> ModelsResult:
     if settings.bfl_api_key.get_secret_value():
         available.append({
             "id": "bfl",
-            "name": "FLUX 3 Image",
-            "models": [FLUX3_MODEL],
+            "name": "FLUX 3 / 3.1 Image",
+            "models": [FLUX3_MODEL, FLUX31_MODEL],
             "default": FLUX3_MODEL,
             "best_for": (
                 "edit_image only: change one element of an existing image and "
-                "leave the rest pixel-stable, optionally with bounding-box regions. "
-                "Not used by generate_image."
+                "leave the rest pixel-stable. Region edits of a stored image run "
+                "on FLUX 3.1 (about 7 s, pixel-identical outside 'edit' boxes); "
+                "edits without regions run on FLUX 3. Not used by generate_image."
             ),
-            "cost": "$0.048 up to ~1 MP, $0.10 up to ~4 MP, $0.61 at 4K (per edit)",
+            "cost": (
+                "FLUX 3.1 region edit: $0.03 around 1 MP, $0.042 around 2 MP, $0.06 around 4 MP. "
+                "FLUX 3: $0.048 up to ~1 MP, $0.10 up to ~4 MP, $0.61 at 4K"
+            ),
             "status": "available",
         })
 
