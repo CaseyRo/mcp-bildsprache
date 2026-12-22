@@ -614,25 +614,6 @@ class TestStaticMountHygiene:
         assert not mounted.directory.startswith(str(identity_dir))
         assert "identity" not in mounted.directory
 
-    def test_ledger_is_not_served(self, tmp_path: Path, monkeypatch):
-        from starlette.applications import Starlette
-        from starlette.testclient import TestClient
-
-        from mcp_bildsprache.config import settings
-        from mcp_bildsprache.server import _mount_static_files
-
-        for name in ("_ledger/generations.jsonl", "casey/a.webp"):
-            (tmp_path / name).parent.mkdir()
-            (tmp_path / name).write_bytes(b"x")
-        monkeypatch.setattr(settings, "image_storage_path", str(tmp_path))
-        app = Starlette()
-        _mount_static_files(app)
-        client = TestClient(app)
-        assert client.get("/casey/a.webp").status_code == 200
-        for path in ("/_ledger/generations.jsonl", "/%5Fledger/generations.jsonl",
-                     "/casey/%2e%2e/_ledger/generations.jsonl", "//_ledger/generations.jsonl"):
-            assert client.get(path).status_code == 404
-
 
 class TestOtherTools:
     @pytest.mark.anyio

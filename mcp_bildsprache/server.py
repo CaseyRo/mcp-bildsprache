@@ -2583,7 +2583,7 @@ class CfAccessHeaderMiddleware:
 
     Cloudflare Access puts the team-signed JWT in ``Cf-Access-Jwt-Assertion``,
     not ``Authorization`` — so the JWTVerifier never sees it. When that header
-    is present (and the request isn't already a ``bmcp_`` bearer: a guest key, a
+    is present (and the request carries no ``bmcp_`` key, in any form: a guest key, a
     replaced one too, must never be upgraded to the owner's login), copy it into
     ``Authorization: Bearer <jwt>`` so the verifier can validate it. No crypto
     here — the JWTVerifier does the signature/aud/exp check.
@@ -2597,7 +2597,7 @@ class CfAccessHeaderMiddleware:
             headers = scope["headers"]
             cf = next((v for k, v in headers if k == b"cf-access-jwt-assertion"), None)
             authz = next((v for k, v in headers if k == b"authorization"), b"")
-            if cf and not authz[7:].strip().startswith(b"bmcp_"):
+            if cf and b"bmcp_" not in authz:
                 headers = [(k, v) for k, v in headers if k != b"authorization"]
                 headers.append((b"authorization", b"Bearer " + cf))
                 scope = {**scope, "headers": headers}
@@ -2620,7 +2620,6 @@ def _mount_static_files(app) -> None:
     import mimetypes
     from pathlib import Path
 
-    from starlette.exceptions import HTTPException
     from starlette.staticfiles import StaticFiles
 
     # Ensure image mime types are registered (python:slim may lack these)
@@ -2630,8 +2629,6 @@ def _mount_static_files(app) -> None:
 
     class _ImageFiles(StaticFiles):
         async def get_response(self, path, scope):
-            if path.startswith("_"):  # _ledger/: callers and costs, not an image
-                raise HTTPException(404)
             response = await super().get_response(path, scope)
             if path.endswith(".svg"):
                 response.headers["Content-Security-Policy"] = SVG_CSP

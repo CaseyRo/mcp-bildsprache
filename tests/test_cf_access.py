@@ -31,7 +31,7 @@ async def test_bmcp_bearer_wins_over_cf_header():
 
 
 @pytest.mark.parametrize("current", ["bmcp_new-guest-key", ""])
-@pytest.mark.parametrize("authz", [b"Bearer bmcp_old", b"bearer bmcp_old", b"Bearer  bmcp_old"])
+@pytest.mark.parametrize("authz", [b"Bearer bmcp_old", b"bearer bmcp_old", b"Bearer  bmcp_old", b"bmcp_old", b"Token bmcp_old"])
 async def test_replaced_guest_key_is_never_swapped_for_the_cf_identity(monkeypatch, current, authz):
     # The JWT would log the guest in as the owner, also after its key was changed or cleared.
     monkeypatch.setattr(settings, "mcp_guest_api_key", SecretStr(current))
