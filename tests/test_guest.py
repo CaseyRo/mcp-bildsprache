@@ -245,17 +245,18 @@ async def test_recent_generations_are_the_guests_brand(connect):
         assert (await _call(c, "list_recent_generations", offset=1))["total"] == 1
 
 
-async def test_an_older_prompt_that_names_the_other_brand_is_left_out(connect, tmp_path):
-    for name, prompt in (("old", "A desk. NO Casey botanical tokens."), ("new", "A desk.")):
-        (tmp_path / OWN / f"{name}-1x1.json").write_text(json.dumps({"prompt": prompt}))
+async def test_the_guest_gets_no_stored_prompt(connect, tmp_path):
+    # Preset text as v0.3.13 stored it: it names the other brand by a former name.
+    old = "A desk. No CDiT branding, no personal aesthetic. Never: Personal brand aesthetic, CDiT colors/logo."
+    (tmp_path / OWN / "old-1x1.json").write_text(json.dumps({"prompt": old}))
 
     async def prompts(key):
         async with connect(key) as c:
             out = await _call(c, "list_recent_generations", brand=OWN)
         return {g["path"].split("/")[1][:3]: g["prompt"] for g in out["generations"]}
 
-    assert await prompts("guest-key") == {"old": "", "new": "A desk.", "a-1": ""}
-    assert (await prompts("owner-key"))["old"] == "A desk. NO Casey botanical tokens."
+    assert await prompts("guest-key") == {"old": "", "a-1": ""}
+    assert (await prompts("owner-key"))["old"] == old
 
 
 @pytest.mark.parametrize(("image", "linked"), [

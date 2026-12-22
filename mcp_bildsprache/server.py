@@ -39,7 +39,7 @@ from mcp_bildsprache.auth import (
     build_cf_access_verifier,
     create_auth,
 )
-from mcp_bildsprache.brands import CANONICAL_BRANDS, normalize_brand
+from mcp_bildsprache.brands import normalize_brand
 from mcp_bildsprache.config import settings
 from mcp_bildsprache.guest import TAG as GUEST
 from mcp_bildsprache.guest import (
@@ -2181,11 +2181,9 @@ async def list_recent_generations(
     )
 
     generations = [e.to_public_dict() for e in entries]
-    if is_guest():  # older prompts hold a preset text that describes the other brand
-        others = [b for b in CANONICAL_BRANDS if b != settings.guest_brand]
+    if is_guest():  # only older sidecars hold a prompt, with a preset text about the other brand
         for g in generations:
-            if any(b in g["prompt"].lower() for b in others):
-                g["prompt"] = ""
+            g["prompt"] = ""
     # Effective (clamped) page size, mirroring GalleryIndex.filter_and_sort.
     effective_limit = max(0, min(limit, 500))
     effective_offset = max(0, offset)
