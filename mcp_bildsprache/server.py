@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -39,6 +41,17 @@ from mcp_bildsprache.auth import (
 )
 from mcp_bildsprache.brands import normalize_brand
 from mcp_bildsprache.config import settings
+from mcp_bildsprache.guest import TAG as GUEST
+from mcp_bildsprache.guest import (
+    GuestMiddleware,
+    caller_brand,
+    check_cap,
+    current_caller,
+    guest_image_ref,
+    is_guest,
+    may_see,
+    render_in_turn,
+)
 from mcp_bildsprache.identity import (
     get_loaded_packs,
     get_pack_for_context,
@@ -239,9 +252,12 @@ def _record_generation_attempt(
     Thin wrapper over :func:`mcp_bildsprache.ledger.build_record` +
     ``append_record`` so the tool bodies stay thin and a ledger write can never
     raise into the generation path (CDI-1264 acceptance: ledger failures never
-    break generation).
+    break generation). The caller comes from the job record, and the job's
+    reserved cost is released only once its row is written.
     """
-    extra: dict[str, Any] = {}
+    registry = _jobs.get_registry()
+    job = registry.get(request_id)
+    extra: dict[str, Any] = {"caller": job.caller if job else _ledger.OWNER}
     if model_reason:
         extra["model_reason"] = model_reason
     if output != "raster":
@@ -262,9 +278,10 @@ def _record_generation_attempt(
             hosted_url=hosted_url,
             cost_estimate_eur=cost_estimate_eur,
             delivery=delivery,  # type: ignore[arg-type]
-            extra=extra or None,
+            extra=extra,
         )
-        _ledger.append_record(record)
+        if _ledger.append_record(record):
+            registry.release(request_id)
     except Exception:  # pragma: no cover — ledger must never break generation
         logger.debug("ledger record build/append failed", exc_info=True)
 
@@ -377,7 +394,7 @@ def _pick_raster_model(
     if settings.openai_image_model:
         return settings.openai_image_model, "OPENAI_IMAGE_MODEL set"
     if identity_scene:
-        return "gpt-image-2.6-sunburst", f"identity scene{why}: 2.6 sunburst keeps Casey's likeness"
+        return "gpt-image-2.6-sunburst", f"identity scene{why}: 2.6 sunburst keeps a person's likeness"
     return "gpt-image-2.5-sunburst", f"no person refs{why}: 2.5 sunburst default"
 
 
@@ -408,11 +425,13 @@ async def _render_image_job(
     openai_options: dict[str, Any] | None = None,
     model_reason: str | None = None,
     output: str = "raster",
+    openai_api_key: str | None = None,
 ) -> dict[str, Any]:
     """Run the raster render+store pipeline and return the result dict.
 
     ``output`` gif or svg (COS-21) skips the WebP pipeline: the file is stored
-    as OpenAI returned it, a GIF at its real frame size.
+    as OpenAI returned it, a GIF at its real frame size. ``openai_api_key`` stays
+    out of ``openai_options``, which end up in the public sidecar.
 
     Detached-task contract (CDI-1266): no Context, no progress notifications.
     Writes exactly one CDI-1264 ledger line (success OR failure) and updates the
@@ -431,6 +450,8 @@ async def _render_image_job(
             if model_id and model_id.startswith("gpt-image"):
                 kwargs["model"] = model_id
             kwargs.update(openai_options or {})
+            if openai_api_key:
+                kwargs["api_key"] = openai_api_key
         return await provider_fn(enhanced_prompt, w, h, **kwargs)
 
     fallback_used = False
@@ -893,11 +914,15 @@ async def _dispatch_and_maybe_wait(
     brand: str | None,
     dimensions: str,
     sync_wait_seconds: float,
+    est_cost: float | None,
 ) -> dict[str, Any]:
     """Dispatch a render coroutine DETACHED, then optionally inline-wait for it.
 
     This is the hybrid dispatch core (CDI-1266). It:
 
+    0. For the guest key: refuses when the monthly cap is reached, and queues the
+       render behind the guest's running one. Nothing awaits between this check
+       and the registration, so two calls can't both pass on the same balance.
     1. Registers the job (status=pending) keyed by ``job_id`` (== ledger request_id).
     2. Spawns ``coro_factory()`` detached from the request scope (jobs.spawn_detached)
        so the render survives this request's teardown.
@@ -921,7 +946,16 @@ async def _dispatch_and_maybe_wait(
         get_image_result.
     """
     registry = _jobs.get_registry()
-    registry.create(job_id, model=model, brand=brand, dimensions=dimensions)
+    caller = current_caller()
+    if caller != _ledger.OWNER:
+        if est_cost is None:
+            raise ToolError("COST_UNKNOWN: this render has no price, so it can't count against the monthly cap.")
+        check_cap(caller, registry.reserved_eur(caller))
+        coro_factory = partial(render_in_turn, job_id, caller, coro_factory)
+    registry.create(
+        job_id, model=model, brand=brand, dimensions=dimensions,
+        caller=caller, reserved_eur=est_cost or 0.0,
+    )
 
     task = _jobs.spawn_detached(coro_factory, name=f"render:{job_id}")
 
@@ -1022,6 +1056,8 @@ def _build_auth():
             "Refusing to start an unauthenticated server."
         )
 
+    guest_key = settings.mcp_guest_api_key.get_secret_value()
+    bearer = BearerTokenVerifier(api_key, guest_key, settings.guest_org)
     cf_verifier = build_cf_access_verifier(
         settings.cf_access_team_domain, settings.cf_access_aud
     )
@@ -1041,13 +1077,15 @@ def _build_auth():
             keycloak_client_secret=keycloak_secret,
             base_url=settings.base_url,
             cf_verifier=cf_verifier,
+            guest_key=guest_key,
+            guest_org=settings.guest_org,
         )
 
     if cf_verifier:
         from fastmcp.server.auth import MultiAuth
 
-        return MultiAuth(verifiers=[BearerTokenVerifier(api_key), cf_verifier])
-    return BearerTokenVerifier(api_key)
+        return MultiAuth(verifiers=[bearer, cf_verifier])
+    return bearer
 
 
 SERVER_INSTRUCTIONS = """\
@@ -1131,6 +1169,7 @@ class _DropRetiredArgs(Middleware):
 
 
 mcp.add_middleware(_DropRetiredArgs())
+mcp.add_middleware(GuestMiddleware())
 
 
 # --- Health endpoint -----------------------------------------------------
@@ -1172,6 +1211,7 @@ async def _health_check_z(request: _SReq) -> _SResp:
 
 
 @mcp.tool(
+    tags={GUEST},
     annotations=ToolAnnotations(
         title="Generate Brand Image",
         read_only_hint=False,
@@ -1300,6 +1340,7 @@ async def generate_image(
         context = context or "casey"
         register = register or bundle_register
         platform = platform or bundle_platform
+    context = caller_brand(context)
 
     if output != "gif" and (frame_count is not None or frame_duration_ms is not None):
         raise ToolError("frame_count and frame_duration_ms apply to output='gif' only")
@@ -1316,7 +1357,9 @@ async def generate_image(
     # Identity resolution (before routing, so has_references is accurate)
     # ------------------------------------------------------------------
     # GIF/SVG run on /images/generations, which takes no refs: skip the pack.
-    pack: IdentityPack | None = get_pack_for_context(context) if output == "raster" else None
+    # The guest never gets one: identity photos are private.
+    guest = is_guest()
+    pack: IdentityPack | None = get_pack_for_context(context) if output == "raster" and not guest else None
     resolved_paths: list[Path] = []
     resolved_slots: list[str] = []
     used_identity_pack = False
@@ -1458,6 +1501,7 @@ async def generate_image(
     # falls out of the in-process registry (restart / other worker) is still
     # recoverable from the durable ledger by the same id.
     job_id = _ledger.new_request_id()
+    guest_openai_key = settings.guest_openai_api_key.get_secret_value() if guest else None
 
 
     sync_wait = 0 if background else max(0, int(settings.sync_wait_seconds))
@@ -1484,6 +1528,7 @@ async def generate_image(
             openai_options=openai_options,
             model_reason=model_reason,
             output=output,
+            openai_api_key=guest_openai_key,
         )
 
     # On a fast failure _dispatch_and_maybe_wait re-raises the render's exact
@@ -1497,6 +1542,7 @@ async def generate_image(
         brand=context,
         dimensions=f"{w}x{h}",
         sync_wait_seconds=sync_wait,
+        est_cost=est_cost,
     )
     dispatched.setdefault("model_reason", model_reason)
 
@@ -1680,6 +1726,7 @@ async def generate_diagram(
         brand="casey",
         dimensions=f"{w}x{h}",
         sync_wait_seconds=sync_wait,
+        est_cost=est_cost,
     )
 
     if dispatched.get("status") == "pending":
@@ -1692,6 +1739,7 @@ async def generate_diagram(
 
 
 @mcp.tool(
+    tags={GUEST},
     annotations=ToolAnnotations(
         title="Edit Image",
         read_only_hint=False,
@@ -1757,16 +1805,21 @@ async def edit_image(
     if regions and len({r.id for r in regions}) != len(regions):
         raise ToolError("INVALID_INPUT: region ids must be unique.")
 
-    local = resolve_stored_image(image)
+    context = caller_brand(context)
+    ref = guest_image_ref(image) if is_guest() else image
+    local = resolve_stored_image(ref)
+    storage_root = Path(settings.image_storage_path).resolve()
+    if local is not None and not may_see(local.relative_to(storage_root).parts[0]):
+        local = None  # another brand's image gets the same answer as a missing one
     source: str | bytes
     if local is not None:
         source = await asyncio.to_thread(local.read_bytes)
-        relative = local.relative_to(Path(settings.image_storage_path).resolve())
+        relative = local.relative_to(storage_root)
         source_url = f"{settings.image_domain.rstrip('/')}/{relative.as_posix()}"
         if context is None and len(relative.parts) > 1 and relative.parts[0] != "gen":
             context = normalize_brand(relative.parts[0]) or relative.parts[0]
-    elif image.startswith("https://"):
-        source = source_url = image
+    elif ref.startswith("https://"):
+        source = source_url = ref
     else:
         raise ToolError(
             f"INVALID_IMAGE: {image!r} is not a stored Bildsprache image or an https URL."
@@ -1855,12 +1908,14 @@ async def edit_image(
         brand=context,
         dimensions=f"{size[0]}x{size[1]}" if size else "source",
         sync_wait_seconds=sync_wait,
+        est_cost=est_cost,
     )
     dispatched.setdefault("source_image", source_url)
     return EditImageResult(**dispatched)
 
 
 @mcp.tool(
+    tags={GUEST},
     annotations=ToolAnnotations(
         title="Engineer Image Prompt",
         read_only_hint=True,
@@ -1889,6 +1944,7 @@ async def generate_prompt(
         platform: Target platform (affects dimensions recommendation).
         mood: Emotional register.
     """
+    context = caller_brand(context)
     try:
         selected_model = route_model(
             context=context, platform=platform, model_hint=model, intent="raster"
@@ -2026,6 +2082,7 @@ async def list_models() -> ModelsResult:
 
 
 @mcp.tool(
+    tags={GUEST},
     annotations=ToolAnnotations(
         title="List Recent Generations",
         read_only_hint=True,
@@ -2068,6 +2125,8 @@ async def list_recent_generations(
     """
     from mcp_bildsprache.brands import normalize_brand
     from mcp_bildsprache.gallery.index import GalleryIndex
+
+    brand = caller_brand(brand)
 
     # Build a fresh index off the live storage dir. This is the same cheap
     # filesystem walk the gallery runs on every reindex tick, so it always
@@ -2185,6 +2244,7 @@ async def generation_stats(
 
 
 @mcp.tool(
+    tags={GUEST},
     annotations=ToolAnnotations(
         title="Get Image Result",
         read_only_hint=True,
@@ -2242,7 +2302,10 @@ async def get_image_result(
     # never itself be severed by the ~60s gateway.
     budget = max(0, min(int(wait_seconds), int(settings.poll_wait_max_seconds)))
 
-    record = await registry.wait_for(job_id, timeout=budget)
+    # Another brand's job is not waited for: the delay alone would show it exists.
+    known = registry.get(job_id)
+    visible = known is not None and may_see(known.brand)
+    record = await registry.wait_for(job_id, timeout=budget) if visible else None
     if record is not None:
         out = record.to_status_dict()
         out["source"] = "registry"
@@ -2251,7 +2314,7 @@ async def get_image_result(
     # Registry miss → durable ledger fallback (recoverable across restarts /
     # workers). The ledger keys on request_id, which IS the job_id.
     led = _ledger.find_by_request_id(job_id)
-    if led is not None:
+    if led is not None and may_see(led.get("brand")):
         outcome = led.get("outcome")
         if outcome == "success":
             return GetImageResult(**{
@@ -2492,7 +2555,8 @@ class CfAccessHeaderMiddleware:
 
     Cloudflare Access puts the team-signed JWT in ``Cf-Access-Jwt-Assertion``,
     not ``Authorization`` — so the JWTVerifier never sees it. When that header
-    is present (and the request isn't already a ``bmcp_`` bearer), copy it into
+    is present (and the request isn't already a ``bmcp_`` or guest bearer: a guest
+    must never be upgraded to the owner's login), copy it into
     ``Authorization: Bearer <jwt>`` so the verifier can validate it. No crypto
     here — the JWTVerifier does the signature/aud/exp check.
     """
@@ -2505,7 +2569,9 @@ class CfAccessHeaderMiddleware:
             headers = scope["headers"]
             cf = next((v for k, v in headers if k == b"cf-access-jwt-assertion"), None)
             authz = next((v for k, v in headers if k == b"authorization"), b"")
-            if cf and not authz.startswith(b"Bearer bmcp_"):
+            guest_key = settings.mcp_guest_api_key.get_secret_value().encode()
+            is_guest_key = bool(guest_key) and hmac.compare_digest(authz[7:].strip(), guest_key)
+            if cf and not is_guest_key and not authz.startswith(b"Bearer bmcp_"):
                 headers = [(k, v) for k, v in headers if k != b"authorization"]
                 headers.append((b"authorization", b"Bearer " + cf))
                 scope = {**scope, "headers": headers}
@@ -2528,6 +2594,7 @@ def _mount_static_files(app) -> None:
     import mimetypes
     from pathlib import Path
 
+    from starlette.exceptions import HTTPException
     from starlette.staticfiles import StaticFiles
 
     # Ensure image mime types are registered (python:slim may lack these)
@@ -2537,6 +2604,8 @@ def _mount_static_files(app) -> None:
 
     class _ImageFiles(StaticFiles):
         async def get_response(self, path, scope):
+            if path.startswith("_"):  # _ledger/: callers and costs, not an image
+                raise HTTPException(404)
             response = await super().get_response(path, scope)
             if path.endswith(".svg"):
                 response.headers["Content-Security-Policy"] = SVG_CSP

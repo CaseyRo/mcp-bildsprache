@@ -26,6 +26,18 @@ async def test_bmcp_bearer_wins_over_cf_header():
     assert h[b"authorization"] == b"Bearer bmcp_real"
 
 
+async def test_guest_bearer_is_never_swapped_for_the_cf_identity(monkeypatch):
+    # The JWT would log the guest in as the owner.
+    from pydantic import SecretStr
+
+    from mcp_bildsprache.config import settings
+
+    monkeypatch.setattr(settings, "mcp_guest_api_key", SecretStr("guest-key"))
+    for authz in (b"Bearer guest-key", b"bearer guest-key"):
+        h = await _run([(b"cf-access-jwt-assertion", b"JWT123"), (b"authorization", authz)])
+        assert h[b"authorization"] == authz
+
+
 async def test_no_cf_header_is_passthrough():
     h = await _run([(b"authorization", b"Bearer bmcp_real")])
     assert h[b"authorization"] == b"Bearer bmcp_real"

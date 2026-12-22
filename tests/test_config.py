@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from unittest.mock import patch
 
+import pytest
+
 from mcp_bildsprache.config import Settings
 
 
@@ -61,3 +63,50 @@ class TestBaseUrl:
         with patch.dict("os.environ", {}, clear=True):
             s = Settings()
         assert s.base_url == "http://127.0.0.1:8000"
+
+
+GUEST_ENV = {
+    "MCP_BILDSPRACHE_API_KEY": "owner-key",
+    "MCP_GUEST_API_KEY": "guest-key",
+    "GUEST_ORG": "acme",
+    "GUEST_BRAND": "yorizon",
+    "GUEST_MONTHLY_CAP_EUR": "25",
+}
+
+
+class TestGuestSettings:
+    def test_complete_guest_starts(self):
+        with patch.dict("os.environ", GUEST_ENV, clear=True):
+            assert Settings().guest_monthly_cap_eur == 25
+
+    def test_no_guest_key_ignores_the_rest(self):
+        env = {"MCP_GUEST_API_KEY": "", "GUEST_ORG": "", "GUEST_BRAND": "nope", "GUEST_MONTHLY_CAP_EUR": "0"}
+        with patch.dict("os.environ", env, clear=True):
+            Settings()
+
+    @pytest.mark.parametrize(
+        ("change", "message"),
+        [
+            ({"MCP_GUEST_API_KEY": "owner-key"}, "must differ"),
+            ({"GUEST_ORG": ""}, "GUEST_ORG"),
+            ({"GUEST_ORG": "two words"}, "GUEST_ORG"),
+            ({"GUEST_ORG": "Owner"}, "GUEST_ORG"),
+            ({"GUEST_BRAND": ""}, "GUEST_BRAND"),
+            ({"GUEST_BRAND": "storykeep"}, "GUEST_BRAND"),
+            ({"GUEST_MONTHLY_CAP_EUR": "0"}, "GUEST_MONTHLY_CAP_EUR"),
+            ({"GUEST_MONTHLY_CAP_EUR": "-1"}, "GUEST_MONTHLY_CAP_EUR"),
+            ({"LEDGER_ENABLED": "false"}, "LEDGER_ENABLED"),
+        ],
+    )
+    def test_incomplete_guest_refuses_to_start(self, change, message):
+        with patch.dict("os.environ", GUEST_ENV | change, clear=True):
+            with pytest.raises(SystemExit, match=message) as exc:
+                Settings()
+        assert "owner-key" not in str(exc.value) and "guest-key" not in str(exc.value)
+
+    @pytest.mark.parametrize("cap", ["nan", "inf", "lots"])
+    def test_cap_must_be_a_number(self, cap):
+        with patch.dict("os.environ", GUEST_ENV | {"GUEST_MONTHLY_CAP_EUR": cap}, clear=True):
+            with pytest.raises(ValueError, match="guest_monthly_cap_eur") as exc:
+                Settings()
+        assert "owner-key" not in str(exc.value) and "guest-key" not in str(exc.value)

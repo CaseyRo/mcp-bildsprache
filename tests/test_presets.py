@@ -68,14 +68,15 @@ class TestGetPreset:
     def test_yorizon_isolated(self):
         preset = get_preset("yorizon")
         assert "Enterprise" in preset or "SaaS" in preset
-        # Critical: yorizon MUST NOT positively use casey palette tokens.
-        # The yorizon preset mentions them in the negative ("NO casey
-        # botanical tokens — no paper bone, ..."), so we check that the
-        # casey HEX values aren't present (those are only in the casey
-        # preset's positive direction).
+        # Critical: nothing of the casey preset, not even in the negative; the
+        # guest reads this text.
+        for word in ("casey", "paper bone", "forest moss", "ochre", "vollkorn"):
+            assert word not in preset.lower()
         for hex_value in ("#F4EFE3", "#2C4A38", "#1F2E26", "#B8884A", "#C7CFB8"):
             assert hex_value not in preset
-        # The positive direction must explicitly forbid casey aesthetic.
+        for hex_value in ("#FAFAF5", "#3E4227", "#DEFE19", "#F0F1E8", "#6B6E5A"):
+            assert hex_value in preset
+        assert "Fraunces" in preset and "Inter" in preset
         assert "yorizon brand colours only" in preset.lower() or "yorizon brand colors only" in preset.lower()
 
     def test_get_preset_unknown_falls_back_to_casey_professional(self):

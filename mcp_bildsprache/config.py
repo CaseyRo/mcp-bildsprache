@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
+
+from mcp_bildsprache.brands import CANONICAL_BRANDS
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +85,14 @@ class Settings(BaseSettings):
     mcp_bildsprache_api_key: SecretStr = SecretStr("")
     mcp_bildsprache_public_url: str = ""
 
+    # Optional second bearer key for a guest organisation (COS-868, guest.py).
+    # Unset = no guest. Set = org, brand and cap are required.
+    mcp_guest_api_key: SecretStr = SecretStr("")
+    guest_org: str = ""  # the guest token's scope, and the ledger's `caller`
+    guest_brand: str = ""  # one of the active brands
+    guest_monthly_cap_eur: float = Field(default=0.0, allow_inf_nan=False)
+    guest_openai_api_key: SecretStr = SecretStr("")  # empty = the shared key
+
     # Keycloak OIDC. Enabled when KEYCLOAK_CLIENT_SECRET is set; the issuer
     # (e.g. https://auth.example.com/realms/<realm>) is then required and the
     # server refuses to start without it.
@@ -112,6 +123,27 @@ class Settings(BaseSettings):
             missing.append("OPENAI_API_KEY")
         if missing:
             logger.warning("Missing API keys: %s — those providers will be unavailable", ", ".join(missing))
+
+        self._check_guest()
+
+    def _check_guest(self) -> None:
+        # SystemExit, not a pydantic error: that one prints its input, the keys included.
+        guest_key = self.mcp_guest_api_key.get_secret_value()
+        if not guest_key:
+            return
+        problem = None
+        if guest_key == self.mcp_bildsprache_api_key.get_secret_value():
+            problem = "MCP_GUEST_API_KEY must differ from MCP_BILDSPRACHE_API_KEY"
+        elif not re.fullmatch(r"[A-Za-z0-9._-]+", self.guest_org) or self.guest_org.lower() == "owner":
+            problem = "GUEST_ORG must be one word (letters, digits, '.', '_', '-') and not 'owner'"
+        elif self.guest_brand not in CANONICAL_BRANDS:
+            problem = f"GUEST_BRAND must be one of {', '.join(CANONICAL_BRANDS)}"
+        elif self.guest_monthly_cap_eur <= 0:
+            problem = "GUEST_MONTHLY_CAP_EUR must be a positive number"
+        elif not self.ledger_enabled:
+            problem = "LEDGER_ENABLED must stay on, the guest's cap is counted from the ledger"
+        if problem:
+            raise SystemExit(f"{problem}. Refusing to start with a guest key.")
 
     def ensure_api_key(self) -> str:
         """Return the API key, generating one if not configured."""

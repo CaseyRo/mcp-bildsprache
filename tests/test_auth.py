@@ -17,7 +17,7 @@ class TestBearerTokenVerifier:
         result = await verifier.verify_token("my-secret-key")
         assert result is not None
         assert result.client_id == "mcp-bildsprache-client"
-        assert "all" in result.scopes
+        assert result.scopes == []  # the owner; only a guest token carries a scope
 
     @pytest.mark.anyio
     async def test_bearer_verifier_rejects_invalid_key(self):
@@ -38,6 +38,16 @@ class TestBearerTokenVerifier:
         with patch("mcp_bildsprache.auth.hmac.compare_digest", wraps=hmac.compare_digest) as spy:
             await verifier.verify_token("my-secret-key")
             spy.assert_called_once_with("my-secret-key", "my-secret-key")
+
+
+    async def test_guest_key_carries_its_org_as_scope(self):
+        verifier = BearerTokenVerifier("owner-key", "guest-key", "acme")
+        assert (await verifier.verify_token("guest-key")).scopes == ["acme"]
+        assert (await verifier.verify_token("owner-key")).scopes == []
+        assert await verifier.verify_token("") is None
+
+    async def test_no_guest_key_means_no_guest(self):
+        assert await BearerTokenVerifier("owner-key", "", "acme").verify_token("") is None
 
 
 class TestCreateAuth:
@@ -92,10 +102,12 @@ class TestBuildAuth:
         s = MagicMock()
         s.transport = "http"
         s.mcp_bildsprache_api_key = SecretStr("bmcp_test")
+        s.mcp_guest_api_key = SecretStr(kw.get("guest", ""))
+        s.guest_org = "acme"
         s.keycloak_client_secret = SecretStr(kw.get("secret", ""))
         s.keycloak_issuer = kw.get("issuer", "")
-        s.cf_access_team_domain = ""
-        s.cf_access_aud = ""
+        s.cf_access_team_domain = kw.get("team", "")
+        s.cf_access_aud = kw.get("aud", "")
         return s
 
     def test_oidc_without_issuer_refuses_to_start(self):
@@ -111,3 +123,18 @@ class TestBuildAuth:
         with patch.object(server, "settings", self._settings()):
             auth = server._build_auth()
         assert isinstance(auth, BearerTokenVerifier)
+
+    async def test_guest_scope_survives_multi_auth(self):
+        """MultiAuth rewrites client_id, so the scope has to tell the callers apart."""
+        from fastmcp.server.auth import MultiAuth
+
+        from mcp_bildsprache import server
+
+        cfg = self._settings(guest="guest-key", team="example.cloudflareaccess.com", aud="aud123")
+        with patch.object(server, "settings", cfg):
+            auth = server._build_auth()
+        assert isinstance(auth, MultiAuth)
+        with patch.object(auth.verifiers[1], "verify_token", return_value=None):
+            assert (await auth.verify_token("guest-key")).scopes == ["acme"]
+            assert (await auth.verify_token("bmcp_test")).scopes == []
+            assert await auth.verify_token("other") is None

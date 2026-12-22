@@ -33,6 +33,13 @@ services:
       - OPENAI_IMAGE_MODEL=${OPENAI_IMAGE_MODEL:-}
       - MCP_BILDSPRACHE_API_KEY=${MCP_BILDSPRACHE_API_KEY:-}
       - MCP_BILDSPRACHE_PUBLIC_URL=${MCP_BILDSPRACHE_PUBLIC_URL:-}
+      # Optional second key for a guest organisation, locked to one brand with a
+      # monthly spend cap. Empty key = no guest; a key needs the next three.
+      - MCP_GUEST_API_KEY=${MCP_GUEST_API_KEY:-}
+      - GUEST_ORG=${GUEST_ORG:-}
+      - GUEST_BRAND=${GUEST_BRAND:-}
+      - GUEST_MONTHLY_CAP_EUR=${GUEST_MONTHLY_CAP_EUR:-0}
+      - GUEST_OPENAI_API_KEY=${GUEST_OPENAI_API_KEY:-}
       # Required when KEYCLOAK_CLIENT_SECRET is set (the server refuses to
       # start otherwise), e.g. https://auth.example.com/realms/<realm>.
       - KEYCLOAK_ISSUER=${KEYCLOAK_ISSUER:-}

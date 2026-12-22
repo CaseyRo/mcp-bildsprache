@@ -26,6 +26,7 @@ FastMCP 4 server that exposes brand-aware image generation as MCP tools. The act
 - `storage.py` — `store_image` / `store_raw_image`, slug collisions, JSON sidecars. `resolve_stored_image` maps a hosted URL or storage path back to the file (never outside the storage root).
 - `slugs.py` — slug generation + `BRAND_PREFIXES` (URL-path dir per brand). New `casey/` prefix; legacy `casey-berlin/` and `cdit/` paths preserved on the static mount for historical URLs.
 - `config.py` — pydantic-settings env surface (API keys, `TRANSPORT`, Keycloak/API-key auth vars, data dir).
+- `guest.py` — the optional guest key: closed-by-default middleware, brand lock, spend cap (see *Guest key*).
 - `types.py` — shared dataclasses, notably `ProviderResult(image_data, mime_type, model, cost_estimate, usage?, revised_prompt?, model_version?, cost_model?)` and `ProviderTemporarilyDisabled` exception.
 - `auth.py` — `create_auth` returning the composed `MultiAuth` for HTTP mode.
 
@@ -197,9 +198,19 @@ Bulk download is client-side: the frontend `fetch`es selected WebPs, feeds them 
 - **OIDCProxy** for Keycloak (issuer and audience from `KEYCLOAK_*` settings) — this is the path Claude.ai connectors take. No DCR; credentials are pre-registered.
 - **BearerTokenVerifier** for a static API key prefixed `bmcp_` — used by Claude Code, n8n, scripts.
 
-Auth in HTTP mode is **fail-fast** (see commit `c637e42`): `_build_auth()` reads **only** `MCP_BILDSPRACHE_API_KEY` (the fleet's one sanctioned exception to `MCP_API_KEY`; the stack's `MCP_API_KEY` var is ignored) and raises `SystemExit` if it is unset, rather than silently running unauthenticated. `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD` add a Cloudflare Access JWT verifier alongside the bearer. If `KEYCLOAK_CLIENT_SECRET` is set, the server returns the full `MultiAuth` (Keycloak + bearer); if only the API key is set, the server returns a `BearerTokenVerifier` alone (the current production shape post-Keycloak-decommission).
+Auth in HTTP mode is **fail-fast** (see commit `c637e42`): `_build_auth()` reads **only** `MCP_BILDSPRACHE_API_KEY` (the fleet's one sanctioned exception to `MCP_API_KEY`; the stack's `MCP_API_KEY` var is ignored) and raises `SystemExit` if it is unset, rather than silently running unauthenticated. `MCP_GUEST_API_KEY` adds a second, restricted key (below). `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD` add a Cloudflare Access JWT verifier alongside the bearer. If `KEYCLOAK_CLIENT_SECRET` is set, the server returns the full `MultiAuth` (Keycloak + bearer); if only the API key is set, the server returns a `BearerTokenVerifier` alone (the current production shape post-Keycloak-decommission).
 
 Stdio mode skips auth entirely.
+
+### Guest key (`guest.py`, COS-868)
+
+`MCP_GUEST_API_KEY` is an optional second bearer key, locked to `GUEST_BRAND` with a monthly cap (`GUEST_MONTHLY_CAP_EUR`). `config.py::_check_guest` refuses to start on a half-set guest. Rules when you change something:
+
+- **Callers are told apart by scope**: the guest's token carries `GUEST_ORG`, the owner's token has no scopes. Never use `client_id`: MultiAuth rewrites it.
+- **Closed by default**: `GuestMiddleware` hides and refuses every tool, resource and prompt without `tags={GUEST}`. Before you tag one, route its brand through `caller_brand()` and its stored data through `may_see()`. `generate_diagram` stays untagged: it always draws in the casey brand.
+- **Every paid render goes through `_dispatch_and_maybe_wait`**: it takes the caller there (the detached task has no request), checks the cap and reserves the estimate on the `JobRecord` until the ledger row (`caller`) is written. The estimate ignores quality, so guest renders also queue (`render_in_turn`) and re-read the ledger one by one.
+- **Own image URLs**: `guest_image_ref` turns any URL form on `IMAGE_DOMAIN`, `MCP_BILDSPRACHE_PUBLIC_URL` or `GALLERY_TAILNET_HOSTNAME` into a storage path before the brand check. Another hostname that serves the images must be added there.
+- `CfAccessHeaderMiddleware` must leave a guest bearer alone, or the Access identity logs it in as the owner.
 
 ## fastmcp 4 idioms
 

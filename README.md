@@ -43,7 +43,12 @@ docker compose up -d --build
 | `TRANSPORT` | `stdio` | `stdio` or `http` (the Docker image uses `http`) |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address and port |
 | `MCP_BILDSPRACHE_API_KEY` | none | Bearer token for HTTP mode. This server uses this name instead of `MCP_API_KEY`. |
-| `MCP_BILDSPRACHE_PUBLIC_URL` | empty | Public origin, used in OAuth metadata |
+| `MCP_BILDSPRACHE_PUBLIC_URL` | empty | Public origin, used in OAuth metadata and to recognise this server's own image URLs from the guest key |
+| `MCP_GUEST_API_KEY` | empty | Optional second bearer token for a guest organisation, see below. Must differ from the owner's key. |
+| `GUEST_ORG` | empty | One word for the guest, recorded as `caller` in the ledger. Required with a guest key. |
+| `GUEST_BRAND` | empty | The one active brand the guest may use. Required with a guest key. |
+| `GUEST_MONTHLY_CAP_EUR` | `0` | The guest's spend cap per calendar month (UTC). Required with a guest key, above 0. |
+| `GUEST_OPENAI_API_KEY` | empty | OpenAI key for the guest's renders; empty uses `OPENAI_API_KEY` |
 | `IMAGE_DOMAIN` | the author's image host | Base URL for `hosted_url`; point it at wherever `/` of this server is published |
 | `IMAGE_STORAGE_PATH` | `/data/images` | Where images and JSON sidecars are written |
 | `LEDGER_ENABLED` / `LEDGER_PATH` | `true` / `<IMAGE_STORAGE_PATH>/_ledger/generations.jsonl` | Append-only outcome ledger, one line per generation attempt |
@@ -59,6 +64,15 @@ docker compose up -d --build
 ## Authentication
 
 Stdio mode has no auth. HTTP mode refuses to start without `MCP_BILDSPRACHE_API_KEY`, and MCP requests must send `Authorization: Bearer <key>`. Two optional verifiers can be added: a Cloudflare Access JWT verifier (when `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set) and an OIDC proxy (when `KEYCLOAK_CLIENT_SECRET` is set). Stored images under `/` are public by design, because they are meant to be embedded.
+
+### Guest key
+
+`MCP_GUEST_API_KEY` gives a second organisation access to one brand. The server refuses to start when the key equals the owner's or when the org, brand or cap is missing. With the guest key:
+
+- Only `generate_image`, `edit_image`, `generate_prompt`, `get_image_result` and `list_recent_generations` exist. Every other tool, resource and prompt is closed, new ones too until they are tagged `guest`.
+- The brand is always `GUEST_BRAND`. Asking for another one is an error, and identity packs are never used.
+- Images and jobs of another brand get the same answer as ones that don't exist. `edit_image` still takes an external https image.
+- A render is refused once this month's ledger cost plus what is running has reached the cap; the message names the cap and the reset date. Failed attempts count at their estimated cost. Guest renders run one at a time, so the cap can be passed by the cost of one image at most.
 
 ## Tools
 
