@@ -2638,6 +2638,12 @@ def _mount_static_files(app) -> None:
                 response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
+        def lookup_path(self, path):
+            # Internal folders (_ledger/) and dotfiles are not images: "not found", as for a missing file.
+            if any(part.startswith(("_", ".")) for part in path.split("/")):
+                return "", None
+            return super().lookup_path(path)
+
     storage_path = Path(settings.image_storage_path)
     storage_path.mkdir(parents=True, exist_ok=True)
 
