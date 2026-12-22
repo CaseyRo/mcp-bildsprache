@@ -29,7 +29,8 @@ jobs:
       - name: Security audit (locked runtime deps)
         run: |
           uv export --frozen --no-dev --no-emit-project -o requirements-audit.txt
-          uvx pip-audit==2.9.0 --no-deps --disable-pip -r requirements-audit.txt
+          # Pillow crash in ImageMath integer division: nothing here or in the runtime deps uses ImageMath. Drop the ignore when a fixed Pillow ships.
+          uvx pip-audit==2.9.0 --no-deps --disable-pip --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r requirements-audit.txt
       # Rule set is pinned in pyproject.toml [tool.ruff.lint] (CDI-1783).
       - run: uv run ruff check
       - run: uv run pytest

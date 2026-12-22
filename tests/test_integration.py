@@ -614,6 +614,25 @@ class TestStaticMountHygiene:
         assert not mounted.directory.startswith(str(identity_dir))
         assert "identity" not in mounted.directory
 
+    def test_ledger_is_not_served(self, tmp_path: Path, monkeypatch):
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+
+        from mcp_bildsprache.config import settings
+        from mcp_bildsprache.server import _mount_static_files
+
+        for name in ("_ledger/generations.jsonl", "casey/a.webp"):
+            (tmp_path / name).parent.mkdir()
+            (tmp_path / name).write_bytes(b"x")
+        monkeypatch.setattr(settings, "image_storage_path", str(tmp_path))
+        app = Starlette()
+        _mount_static_files(app)
+        client = TestClient(app)
+        assert client.get("/casey/a.webp").status_code == 200
+        for path in ("/_ledger/generations.jsonl", "/%5Fledger/generations.jsonl",
+                     "/casey/%2e%2e/_ledger/generations.jsonl", "//_ledger/generations.jsonl"):
+            assert client.get(path).status_code == 404
+
 
 class TestOtherTools:
     @pytest.mark.anyio
@@ -2062,3 +2081,43 @@ class TestSvgServedSafely:
         gif = client.get("/casey/a.gif")
         assert gif.headers["content-type"] == "image/gif"
         assert "content-security-policy" not in gif.headers
+
+
+class TestInternalFoldersNotServed:
+    """Only images and their sidecars are public, whatever form the client writes the path in."""
+
+    @pytest.fixture
+    def client(self, tmp_path: Path):
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+
+        from mcp_bildsprache.server import _mount_static_files
+
+        for name in ("_ledger/a.jsonl", "casey/_raw/a.webp", "casey/_a.webp", ".git/config", "casey/.a.json",
+                     "casey/a_b.webp", "casey/a_b.json"):
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_bytes(b"0123456789")
+        app = Starlette()
+        with patch("mcp_bildsprache.server.settings") as s:
+            s.image_storage_path = str(tmp_path)
+            _mount_static_files(app)
+        return TestClient(app)
+
+    # A leading "//" needs the host: the client reads "//x" as a hostname.
+    @pytest.mark.parametrize("path", [
+        "/_ledger", "/_ledger/", "/_ledger/a.jsonl", "/_ledger/a.jsonl/", "/_ledger//a.jsonl", "http://testserver//_ledger//a.jsonl",
+        "/%5fledger/a.jsonl", "/%5Fledger%2Fa.jsonl", "/%2F_ledger/a.jsonl", "/%2e/_ledger/a.jsonl",
+        "/casey/%2e%2e/_ledger/a.jsonl", "/casey/..%2f_ledger/a.jsonl", "/%2e%2e/_ledger/a.jsonl",
+        "/casey/_raw/a.webp", "/casey/_a.webp", "/.git/config", "/%2egit/config", "/casey/.a.json",
+    ])
+    def test_internal_paths_are_404(self, client, path):
+        for method in ("GET", "HEAD"):
+            for headers in ({}, {"Range": "bytes=0-3"}):
+                assert client.request(method, path, headers=headers).status_code == 404
+
+    @pytest.mark.parametrize("path", ["/casey/a_b.webp", "/casey/a_b.json", "http://testserver//casey//a_b.webp"])
+    def test_images_and_sidecars_still_served(self, client, path):
+        assert client.get(path).content == b"0123456789"
+        assert client.head(path).status_code == 200
+        part = client.get(path, headers={"Range": "bytes=0-3"})
+        assert (part.status_code, part.content) == (206, b"0123")
