@@ -104,6 +104,11 @@ class TestParamGuards:
         with pytest.raises(ValueError, match="streaming"):
             await generate_openai("x", stream=True)
 
+    async def test_caller_key_bills_instead_of_the_shared_one(self, httpx_mock: HTTPXMock) -> None:
+        httpx_mock.add_response(json=_response_body(usage={"input_tokens": 1, "output_tokens": 1}))
+        await generate_openai("x", api_key="sk-other")
+        assert httpx_mock.get_request().headers["Authorization"] == "Bearer sk-other"
+
     async def test_missing_api_key_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from pydantic import SecretStr
 

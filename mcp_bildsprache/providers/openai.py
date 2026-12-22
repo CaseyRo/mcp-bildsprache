@@ -251,6 +251,7 @@ async def generate_openai(
     stream: bool = False,
     frame_count: int | None = None,
     frame_duration_ms: int | None = None,
+    api_key: str | None = None,
     **kwargs: Any,
 ) -> ProviderResult:
     """Generate an image using an OpenAI GPT Image model.
@@ -276,6 +277,7 @@ async def generate_openai(
         moderation: "auto" | "low". Default "auto".
         stream: Not supported in v1 — rejected with a clear error.
         frame_count / frame_duration_ms: GIF only (API: 2-16 frames, >= 20 ms).
+        api_key: Key to bill instead of OPENAI_API_KEY.
 
     Returns:
         ProviderResult with raw bytes, usage block, revised_prompt (when
@@ -288,7 +290,7 @@ async def generate_openai(
         OpenAIRateLimited: 429 after retry budget.
         httpx.HTTPStatusError: other HTTP errors propagated to caller.
     """
-    api_key = settings.openai_api_key.get_secret_value()
+    api_key = api_key or settings.openai_api_key.get_secret_value()
     if not api_key:
         raise ValueError("OPENAI_API_KEY not configured")
 

@@ -27,24 +27,31 @@ logger = logging.getLogger(__name__)
 
 
 class BearerTokenVerifier(TokenVerifier):
-    """Validates incoming requests against a static API key.
+    """Validates incoming requests against the owner's key and an optional guest key.
 
-    Uses constant-time comparison to prevent timing attacks.
+    Uses constant-time comparison to prevent timing attacks. The guest's token
+    carries its org as scope, the owner's token carries none (see guest.py).
     """
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, guest_key: str = "", guest_org: str = "") -> None:
         super().__init__()
         self._api_key = api_key
+        self._guest_key = guest_key
+        self._guest_org = guest_org
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        if not hmac.compare_digest(token, self._api_key):
+        if hmac.compare_digest(token, self._api_key):
+            scopes = []
+        elif self._guest_key and hmac.compare_digest(token, self._guest_key):
+            scopes = [self._guest_org]
+        else:
             logger.warning("Rejected request with invalid API key")
             return None
 
         return AccessToken(
             token=token,
             client_id="mcp-bildsprache-client",
-            scopes=["all"],
+            scopes=scopes,
         )
 
 
@@ -79,6 +86,8 @@ def create_auth(
     keycloak_client_secret: str,
     base_url: str,
     cf_verifier: TokenVerifier | None = None,
+    guest_key: str = "",
+    guest_org: str = "",
     **_kwargs,
 ) -> MultiAuth:
     """Create the authentication provider.
@@ -97,6 +106,7 @@ def create_auth(
         keycloak_client_secret: Keycloak client secret.
         base_url: Public URL of this server
             (e.g. https://bildsprache.example.com).
+        guest_key, guest_org: Optional second bearer key and its scope.
     """
     config_url = f"{keycloak_issuer}/.well-known/openid-configuration"
 
@@ -109,7 +119,7 @@ def create_auth(
 
     verifiers: list[TokenVerifier] = []
     if api_key:
-        verifiers.append(BearerTokenVerifier(api_key))
+        verifiers.append(BearerTokenVerifier(api_key, guest_key, guest_org))
     if cf_verifier:
         verifiers.append(cf_verifier)
 

@@ -78,6 +78,10 @@ _MAX_READ_LINES = 50_000
 _TAIL_CHUNK = 64 * 1024
 
 
+# `caller` of the owner's rows; rows from before the field existed count as this too.
+OWNER = "owner"
+
+
 def _utc_now_iso() -> str:
     """UTC ISO-8601 with a trailing Z (matches the attribution timestamp shape)."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -262,6 +266,20 @@ def read_records(
         if len(out) >= hard_cap:
             break
     return out
+
+
+def month_start() -> datetime:
+    """Start of the current calendar month, UTC (the ledger's clock)."""
+    return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def month_cost_eur(caller: str) -> float:
+    """This calendar month's recorded cost for ``caller``, failed attempts included."""
+    return sum(
+        rec.get("cost_estimate_eur") or 0.0
+        for rec in read_records(since=month_start())
+        if rec.get("caller", OWNER) == caller
+    )
 
 
 def find_by_request_id(

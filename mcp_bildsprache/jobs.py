@@ -51,6 +51,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from mcp_bildsprache.ledger import OWNER
+
 logger = logging.getLogger(__name__)
 
 JobStatus = Literal["pending", "done", "error"]
@@ -83,6 +85,10 @@ class JobRecord:
     # On failure: a human-readable error string + the exception class name.
     error: str | None = None
     error_category: str | None = None
+    # Who pays, taken at dispatch: the detached render has no request to ask.
+    caller: str = OWNER
+    # Cost that is not in the ledger yet: the estimate while running, the real one if the write failed.
+    reserved_eur: float = 0.0
 
     def latency_ms(self) -> int | None:
         if self.finished_at is None:
@@ -141,9 +147,12 @@ class JobRegistry:
         model: str | None = None,
         brand: str | None = None,
         dimensions: str | None = None,
+        caller: str = OWNER,
+        reserved_eur: float = 0.0,
     ) -> JobRecord:
         record = JobRecord(
-            job_id=job_id, model=model, brand=brand, dimensions=dimensions
+            job_id=job_id, model=model, brand=brand, dimensions=dimensions,
+            caller=caller, reserved_eur=reserved_eur,
         )
         self._jobs[job_id] = record
         self._evict_if_needed()
@@ -151,6 +160,19 @@ class JobRegistry:
 
     def get(self, job_id: str) -> JobRecord | None:
         return self._jobs.get(job_id)
+
+    def reserved_eur(self, caller: str, *, finished_only: bool = False) -> float:
+        """Cost of ``caller``'s renders that the ledger doesn't hold yet."""
+        return sum(
+            r.reserved_eur for r in self._jobs.values()
+            if r.caller == caller and not (finished_only and r.status == "pending")
+        )
+
+    def release(self, job_id: str) -> None:
+        """Drop a job's reservation: its cost is in the ledger, or it never ran."""
+        record = self._jobs.get(job_id)
+        if record is not None:
+            record.reserved_eur = 0.0
 
     def mark_done(self, job_id: str, result: dict[str, Any]) -> None:
         record = self._jobs.get(job_id)
