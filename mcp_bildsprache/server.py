@@ -904,12 +904,12 @@ async def _render_edit_job(
 
 
 # Resizing holds the whole image in memory (8192 x 8192 is about 200 MB), and WebP stops at 16383.
-MAX_EDGE_PX = 8192
+GUEST_MAX_EDGE_PX = 8192
 
 
-def _check_edge(w: int, h: int) -> None:
-    if max(w, h) > MAX_EDGE_PX:
-        raise ToolError(f"INVALID_DIMENSIONS: {w}x{h} is too large, the longest edge is {MAX_EDGE_PX} px at most.")
+def _check_guest_edge(w: int, h: int) -> None:
+    if is_guest() and max(w, h) > GUEST_MAX_EDGE_PX:
+        raise ToolError(f"INVALID_DIMENSIONS: {w}x{h} is too large, the longest edge is {GUEST_MAX_EDGE_PX} px at most.")
 
 
 def _image_size(data: bytes) -> tuple[int, int]:
@@ -1456,7 +1456,7 @@ async def generate_image(
             w, h = int(parts[0]), int(parts[1])
         except (ValueError, IndexError):
             raise ToolError(f"Invalid dimensions '{dimensions}'. Use 'WxH' format, e.g. '1200x630'.") from None
-        _check_edge(w, h)
+        _check_guest_edge(w, h)
     elif platform:
         w, h = get_dimensions(platform)
     else:
@@ -1683,7 +1683,6 @@ async def generate_diagram(
                 f"INVALID_DIMENSIONS: Invalid dimensions {dimensions!r}. Use 'WxH' "
                 "(e.g. '1600x900')."
             ) from None
-        _check_edge(w, h)
     elif format == "sequence":
         w, h = 1200, 1600
     else:
@@ -1846,7 +1845,7 @@ async def edit_image(
             raise ToolError(f"INVALID_DIMENSIONS: {dimensions!r}. Use 'WxH', e.g. '1600x900'.") from None
         if w <= 0 or h <= 0:
             raise ToolError(f"INVALID_DIMENSIONS: {dimensions!r} must be positive.")
-        _check_edge(w, h)
+        _check_guest_edge(w, h)
         size: tuple[int, int] | None = (w, h)
     elif isinstance(source, bytes):
         try:

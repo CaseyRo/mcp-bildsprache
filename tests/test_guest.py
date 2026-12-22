@@ -450,12 +450,22 @@ async def test_a_huge_size_is_refused_before_the_provider(connect, env, dimensio
         ):
             with pytest.raises(ToolError, match=r"INVALID_DIMENSIONS.*8192"):
                 await c.call_tool(tool, args | {"dimensions": dimensions})
-    async with connect("owner-key") as c:
-        with pytest.raises(ToolError, match=r"INVALID_DIMENSIONS.*8192"):
-            await c.call_tool("generate_diagram", {"format": "flow", "prompt": "a to b", "dimensions": dimensions})
     env.assert_not_awaited()
     env.edit.assert_not_awaited()
     assert _rows() == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("generate_image", {"prompt": "x"}),
+        ("generate_diagram", {"format": "flow", "prompt": "a to b"}),
+        ("edit_image", {"image": f"{OWN}/a-1200x1200.webp", "instruction": "x"}),
+    ],
+)
+async def test_the_owner_has_no_size_limit(connect, tool, args):
+    async with connect("owner-key") as c:
+        assert (await _call(c, tool, **args, dimensions="9000x100"))["dimensions"] == "9000x100"
 
 
 async def test_unpriced_render_is_refused(connect, env, monkeypatch):
