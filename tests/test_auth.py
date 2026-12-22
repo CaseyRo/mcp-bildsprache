@@ -130,11 +130,11 @@ class TestBuildAuth:
 
         from mcp_bildsprache import server
 
-        cfg = self._settings(guest="guest-key", team="example.cloudflareaccess.com", aud="aud123")
+        cfg = self._settings(guest="bmcp_guest", team="example.cloudflareaccess.com", aud="aud123")
         with patch.object(server, "settings", cfg):
             auth = server._build_auth()
         assert isinstance(auth, MultiAuth)
         with patch.object(auth.verifiers[1], "verify_token", return_value=None):
-            assert (await auth.verify_token("guest-key")).scopes == ["acme"]
+            assert (await auth.verify_token("bmcp_guest")).scopes == ["acme"]
             assert (await auth.verify_token("bmcp_test")).scopes == []
             assert await auth.verify_token("other") is None

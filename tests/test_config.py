@@ -67,7 +67,7 @@ class TestBaseUrl:
 
 GUEST_ENV = {
     "MCP_BILDSPRACHE_API_KEY": "owner-key",
-    "MCP_GUEST_API_KEY": "guest-key",
+    "MCP_GUEST_API_KEY": "bmcp_guest-key",
     "GUEST_ORG": "acme",
     "GUEST_BRAND": "yorizon",
     "GUEST_MONTHLY_CAP_EUR": "25",
@@ -91,6 +91,8 @@ class TestGuestSettings:
             # HTTP strips the space, so this key would log in as the owner.
             ({"MCP_GUEST_API_KEY": "owner-key "}, "whitespace"),
             ({"MCP_GUEST_API_KEY": " "}, "whitespace"),
+            # Without the prefix an old key would be swapped for the CF Access identity.
+            ({"MCP_GUEST_API_KEY": "guest-key"}, "must start with 'bmcp_'"),
             ({"GUEST_ORG": ""}, "GUEST_ORG"),
             ({"GUEST_ORG": "two words"}, "GUEST_ORG"),
             ({"GUEST_ORG": "Owner"}, "GUEST_ORG"),

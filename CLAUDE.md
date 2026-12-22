@@ -210,7 +210,7 @@ Stdio mode skips auth entirely.
 - **Closed by default**: `GuestMiddleware` hides and refuses every tool, resource and prompt without `tags={GUEST}`. Before you tag one, route its brand through `caller_brand()` and its stored data through `may_see()`. `generate_diagram` stays untagged: it always draws in the casey brand.
 - **Every paid render goes through `_dispatch_and_maybe_wait`**: it takes the caller there (the detached task has no request), checks the cap and reserves the estimate on the `JobRecord` until the ledger row (`caller`) is written. The estimate ignores quality, so guest renders also queue (`render_in_turn`) and re-read the ledger one by one.
 - **Own image URLs**: `guest_image_ref` turns any URL form on `IMAGE_DOMAIN`, `MCP_BILDSPRACHE_PUBLIC_URL` or `GALLERY_TAILNET_HOSTNAME` into a storage path before the brand check. Another hostname that serves the images must be added there.
-- `CfAccessHeaderMiddleware` must leave a guest bearer alone, or the Access identity logs it in as the owner.
+- `CfAccessHeaderMiddleware` must leave every `bmcp_` bearer alone, or the Access identity logs a guest in as the owner. That is why the guest key must have the prefix: a replaced key is then refused too.
 
 ## fastmcp 4 idioms
 

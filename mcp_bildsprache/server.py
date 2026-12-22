@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import io
 import logging
 import time
@@ -2584,8 +2583,8 @@ class CfAccessHeaderMiddleware:
 
     Cloudflare Access puts the team-signed JWT in ``Cf-Access-Jwt-Assertion``,
     not ``Authorization`` — so the JWTVerifier never sees it. When that header
-    is present (and the request isn't already a ``bmcp_`` or guest bearer: a guest
-    must never be upgraded to the owner's login), copy it into
+    is present (and the request isn't already a ``bmcp_`` bearer: a guest key, a
+    replaced one too, must never be upgraded to the owner's login), copy it into
     ``Authorization: Bearer <jwt>`` so the verifier can validate it. No crypto
     here — the JWTVerifier does the signature/aud/exp check.
     """
@@ -2598,9 +2597,7 @@ class CfAccessHeaderMiddleware:
             headers = scope["headers"]
             cf = next((v for k, v in headers if k == b"cf-access-jwt-assertion"), None)
             authz = next((v for k, v in headers if k == b"authorization"), b"")
-            guest_key = settings.mcp_guest_api_key.get_secret_value().encode()
-            is_guest_key = bool(guest_key) and hmac.compare_digest(authz[7:].strip(), guest_key)
-            if cf and not is_guest_key and not authz.startswith(b"Bearer bmcp_"):
+            if cf and not authz[7:].strip().startswith(b"bmcp_"):
                 headers = [(k, v) for k, v in headers if k != b"authorization"]
                 headers.append((b"authorization", b"Bearer " + cf))
                 scope = {**scope, "headers": headers}

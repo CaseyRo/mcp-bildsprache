@@ -136,6 +136,8 @@ class Settings(BaseSettings):
             problem = "MCP_GUEST_API_KEY must not contain whitespace"
         elif guest_key == self.mcp_bildsprache_api_key.get_secret_value():
             problem = "MCP_GUEST_API_KEY must differ from MCP_BILDSPRACHE_API_KEY"
+        elif not guest_key.startswith("bmcp_"):  # CfAccessHeaderMiddleware knows a guest key by it
+            problem = "MCP_GUEST_API_KEY must start with 'bmcp_'"
         elif not re.fullmatch(r"[A-Za-z0-9._-]+", self.guest_org) or self.guest_org.lower() == "owner":
             problem = "GUEST_ORG must be one word (letters, digits, '.', '_', '-') and not 'owner'"
         elif self.guest_brand not in CANONICAL_BRANDS:
