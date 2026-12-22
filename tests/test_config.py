@@ -88,6 +88,9 @@ class TestGuestSettings:
         ("change", "message"),
         [
             ({"MCP_GUEST_API_KEY": "owner-key"}, "must differ"),
+            # HTTP strips the space, so this key would log in as the owner.
+            ({"MCP_GUEST_API_KEY": "owner-key "}, "whitespace"),
+            ({"MCP_GUEST_API_KEY": " "}, "whitespace"),
             ({"GUEST_ORG": ""}, "GUEST_ORG"),
             ({"GUEST_ORG": "two words"}, "GUEST_ORG"),
             ({"GUEST_ORG": "Owner"}, "GUEST_ORG"),

@@ -68,8 +68,7 @@ class TestGetPreset:
     def test_yorizon_isolated(self):
         preset = get_preset("yorizon")
         assert "Enterprise" in preset or "SaaS" in preset
-        # Critical: nothing of the casey preset, not even in the negative; the
-        # guest reads this text.
+        # Critical: nothing of the casey preset, not even in the negative.
         for word in ("casey", "paper bone", "forest moss", "ochre", "vollkorn"):
             assert word not in preset.lower()
         for hex_value in ("#F4EFE3", "#2C4A38", "#1F2E26", "#B8884A", "#C7CFB8"):

@@ -67,18 +67,18 @@ Stdio mode has no auth. HTTP mode refuses to start without `MCP_BILDSPRACHE_API_
 
 ### Guest key
 
-`MCP_GUEST_API_KEY` gives a second organisation access to one brand. The server refuses to start when the key equals the owner's or when the org, brand or cap is missing. With the guest key:
+`MCP_GUEST_API_KEY` gives a second organisation access to one brand. The server refuses to start when the key equals the owner's or contains whitespace, or when the org, brand or cap is missing. With the guest key:
 
 - Only `generate_image`, `edit_image`, `generate_prompt`, `get_image_result` and `list_recent_generations` exist. Every other tool, resource and prompt is closed, new ones too until they are tagged `guest`.
 - The brand is always `GUEST_BRAND`. Asking for another one is an error, and identity packs are never used.
 - Images and jobs of another brand get the same answer as ones that don't exist. `edit_image` still takes an external https image.
-- A render is refused once this month's ledger cost plus what is running has reached the cap; the message names the cap and the reset date. Failed attempts count at their estimated cost. Guest renders run one at a time, so the cap can be passed by the cost of one image at most.
+- A render is refused once this month's ledger cost plus what is running has reached the cap; the message names the cap and the reset date. Failed attempts, and renders whose provider reports no usage, count at their estimated cost. When the ledger can't be read and written, guest renders are refused. Guest renders run one at a time, so the cap can be passed by the cost of one image at most.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `generate_image` | Render an image with the brand preset for `context`, sized for `platform` or explicit `dimensions`. Optional `model`, `quality`, `transparent`, `register`, `presets` (`"<register>/<platform>"` shortcut, e.g. `professional/blog-hero`), `reference_images`, `raw`, `background`. Returns a result or a job handle. |
+| `generate_image` | Render an image with the brand preset for `context`, sized for `platform` or explicit `dimensions` (longest edge 8192 px at most). Optional `model`, `quality`, `transparent`, `register`, `presets` (`"<register>/<platform>"` shortcut, e.g. `professional/blog-hero`), `reference_images`, `raw`, `background`. Returns a result or a job handle. |
 | `generate_diagram` | Render a flow, sequence or state diagram from `prompt` or `mermaid` source. Gemini by default, OpenAI with `model_hint="openai"`. Returns a result or a job handle. |
 | `edit_image` | Change one thing in an existing image and keep the rest. An edit with `regions` on a stored image runs on FLUX 3.1 in 7 to 10 seconds; every other edit runs on FLUX 3. Takes a stored image (`hosted_url` or storage path) or any https URL, an `instruction`, and optional bounding-box `regions` on a 0-1000 grid. Stores the edit as a new image; returns a result or a job handle. |
 | `get_image_result` | Fetch or long-poll the result of a pending render by `job_id`. Reads local state only. |

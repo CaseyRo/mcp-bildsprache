@@ -258,6 +258,8 @@ def _record_generation_attempt(
     registry = _jobs.get_registry()
     job = registry.get(request_id)
     extra: dict[str, Any] = {"caller": job.caller if job else _ledger.OWNER}
+    if not cost_estimate_eur and job and job.reserved_eur:
+        cost_estimate_eur = job.reserved_eur  # no usage in the answer: 0 would never fill the cap
     if model_reason:
         extra["model_reason"] = model_reason
     if output != "raster":
@@ -901,6 +903,15 @@ async def _render_edit_job(
     return result
 
 
+# Resizing holds the whole image in memory (8192 x 8192 is about 200 MB), and WebP stops at 16383.
+MAX_EDGE_PX = 8192
+
+
+def _check_edge(w: int, h: int) -> None:
+    if max(w, h) > MAX_EDGE_PX:
+        raise ToolError(f"INVALID_DIMENSIONS: {w}x{h} is too large, the longest edge is {MAX_EDGE_PX} px at most.")
+
+
 def _image_size(data: bytes) -> tuple[int, int]:
     with PILImage.open(io.BytesIO(data)) as img:
         return img.size
@@ -1335,12 +1346,12 @@ async def generate_image(
         frame_duration_ms: ``output='gif'`` only: delay per frame, at least
                 20 ms (API default 200).
     """
+    context = caller_brand(context)
     if presets:
         bundle_register, bundle_platform = PRESET_BUNDLES[presets]
         context = context or "casey"
         register = register or bundle_register
         platform = platform or bundle_platform
-    context = caller_brand(context)
 
     if output != "gif" and (frame_count is not None or frame_duration_ms is not None):
         raise ToolError("frame_count and frame_duration_ms apply to output='gif' only")
@@ -1445,6 +1456,7 @@ async def generate_image(
             w, h = int(parts[0]), int(parts[1])
         except (ValueError, IndexError):
             raise ToolError(f"Invalid dimensions '{dimensions}'. Use 'WxH' format, e.g. '1200x630'.") from None
+        _check_edge(w, h)
     elif platform:
         w, h = get_dimensions(platform)
     else:
@@ -1671,6 +1683,7 @@ async def generate_diagram(
                 f"INVALID_DIMENSIONS: Invalid dimensions {dimensions!r}. Use 'WxH' "
                 "(e.g. '1600x900')."
             ) from None
+        _check_edge(w, h)
     elif format == "sequence":
         w, h = 1200, 1600
     else:
@@ -1833,6 +1846,7 @@ async def edit_image(
             raise ToolError(f"INVALID_DIMENSIONS: {dimensions!r}. Use 'WxH', e.g. '1600x900'.") from None
         if w <= 0 or h <= 0:
             raise ToolError(f"INVALID_DIMENSIONS: {dimensions!r} must be positive.")
+        _check_edge(w, h)
         size: tuple[int, int] | None = (w, h)
     elif isinstance(source, bytes):
         try:

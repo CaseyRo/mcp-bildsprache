@@ -132,7 +132,9 @@ class Settings(BaseSettings):
         if not guest_key:
             return
         problem = None
-        if guest_key == self.mcp_bildsprache_api_key.get_secret_value():
+        if re.search(r"\s", guest_key):  # HTTP strips it, so "<owner's key> " would log in as the owner
+            problem = "MCP_GUEST_API_KEY must not contain whitespace"
+        elif guest_key == self.mcp_bildsprache_api_key.get_secret_value():
             problem = "MCP_GUEST_API_KEY must differ from MCP_BILDSPRACHE_API_KEY"
         elif not re.fullmatch(r"[A-Za-z0-9._-]+", self.guest_org) or self.guest_org.lower() == "owner":
             problem = "GUEST_ORG must be one word (letters, digits, '.', '_', '-') and not 'owner'"

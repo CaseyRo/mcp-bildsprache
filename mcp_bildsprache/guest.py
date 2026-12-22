@@ -9,6 +9,7 @@ only components tagged ``guest``, so a new tool, resource or prompt stays closed
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -23,6 +24,8 @@ from fastmcp.utilities.authorization import AuthContext
 from mcp_bildsprache import jobs, ledger
 from mcp_bildsprache.brands import normalize_brand
 from mcp_bildsprache.config import settings
+
+logger = logging.getLogger(__name__)
 
 TAG = "guest"
 
@@ -97,6 +100,13 @@ def guest_image_ref(image: str) -> str:
 
 def check_cap(org: str, running_eur: float = 0.0) -> None:
     """Refuse when this month's ledger cost plus ``running_eur`` has reached the cap."""
+    path = settings.resolved_ledger_path
+    try:  # the ledger's readers and writer swallow errors, which here would mean "nothing spent"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.open("a+").close()
+    except OSError as e:
+        logger.error("guest render refused, ledger not readable and writable: %s", e)
+        raise ToolError("SPENDING_UNKNOWN: this month's spending can't be checked, so nothing is rendered.") from e
     cap = settings.guest_monthly_cap_eur
     if ledger.month_cost_eur(org) + running_eur < cap:
         return

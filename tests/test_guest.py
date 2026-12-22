@@ -207,10 +207,14 @@ async def test_guest_cannot_ask_for_another_brand(connect, env, brand):
         ):
             with pytest.raises(ToolError):
                 await c.call_tool(tool, args)
-        with pytest.raises(ToolError, match="BRAND_NOT_ALLOWED"):  # a bundle means another brand
-            await c.call_tool("generate_image", {"prompt": "x", "presets": "personal/blog-hero"})
     env.assert_not_awaited()
     env.edit.assert_not_awaited()
+
+
+async def test_a_preset_bundle_keeps_the_guests_brand(connect):
+    async with connect("guest-key") as c:
+        out = await _call(c, "generate_image", prompt="x", presets="personal/blog-hero")
+    assert (out["brand_context"], out["platform"], out["dimensions"]) == (OWN, "blog-hero", "1600x900")
 
 
 async def test_guest_gets_no_identity_photos(connect, env, tmp_path):
@@ -413,6 +417,45 @@ async def test_a_failed_ledger_write_still_counts(connect, monkeypatch):
             m.setattr(ledger, "append_record", lambda *_a, **_kw: False)
             await _call(c, "generate_image", prompt="x")
     assert jobs.get_registry().reserved_eur("acme") > 0
+
+
+async def test_an_unreadable_ledger_refuses_before_the_provider(connect, env, tmp_path):
+    (tmp_path / "_ledger" / "generations.jsonl").mkdir(parents=True)  # opening a folder is an OSError, for root too
+    async with connect("guest-key") as c:
+        with pytest.raises(ToolError, match="SPENDING_UNKNOWN"):
+            await c.call_tool("generate_image", {"prompt": "x"})
+    env.assert_not_awaited()
+
+
+async def test_a_render_without_usage_counts_at_its_estimate(connect, env):
+    env.return_value = _result("$0.00", model="gpt-image-2.5-sunburst")
+    env.edit.return_value = _result("$0.00")
+    _row(24.99, "acme")
+    async with connect("guest-key") as c:
+        await _call(c, "generate_image", prompt="x")
+        with pytest.raises(ToolError, match="MONTHLY_CAP_REACHED"):
+            await c.call_tool("generate_image", {"prompt": "x"})
+    async with connect("owner-key") as c:
+        await _call(c, "edit_image", image=f"{OWN}/a-1200x1200.webp", instruction="x")
+    assert all(r["cost_estimate_eur"] > 0.01 for r in _rows())
+    assert env.await_count == 1
+
+
+@pytest.mark.parametrize("dimensions", ["8193x100", "100x17000"])
+async def test_a_huge_size_is_refused_before_the_provider(connect, env, dimensions):
+    async with connect("guest-key") as c:
+        for tool, args in (
+            ("generate_image", {"prompt": "x"}),
+            ("edit_image", {"image": f"{OWN}/a-1200x1200.webp", "instruction": "x"}),
+        ):
+            with pytest.raises(ToolError, match=r"INVALID_DIMENSIONS.*8192"):
+                await c.call_tool(tool, args | {"dimensions": dimensions})
+    async with connect("owner-key") as c:
+        with pytest.raises(ToolError, match=r"INVALID_DIMENSIONS.*8192"):
+            await c.call_tool("generate_diagram", {"format": "flow", "prompt": "a to b", "dimensions": dimensions})
+    env.assert_not_awaited()
+    env.edit.assert_not_awaited()
+    assert _rows() == []
 
 
 async def test_unpriced_render_is_refused(connect, env, monkeypatch):
