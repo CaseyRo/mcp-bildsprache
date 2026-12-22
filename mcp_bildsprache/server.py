@@ -39,7 +39,7 @@ from mcp_bildsprache.auth import (
     build_cf_access_verifier,
     create_auth,
 )
-from mcp_bildsprache.brands import normalize_brand
+from mcp_bildsprache.brands import CANONICAL_BRANDS, normalize_brand
 from mcp_bildsprache.config import settings
 from mcp_bildsprache.guest import TAG as GUEST
 from mcp_bildsprache.guest import (
@@ -258,8 +258,9 @@ def _record_generation_attempt(
     registry = _jobs.get_registry()
     job = registry.get(request_id)
     extra: dict[str, Any] = {"caller": job.caller if job else _ledger.OWNER}
-    if not cost_estimate_eur and job and job.reserved_eur:
-        cost_estimate_eur = job.reserved_eur  # no usage in the answer: 0 would never fill the cap
+    if job and job.caller != _ledger.OWNER:
+        # No usage in the answer: 0 would never fill the cap. Reserved too, in case the write below fails.
+        cost_estimate_eur = job.reserved_eur = cost_estimate_eur or job.reserved_eur
     if model_reason:
         extra["model_reason"] = model_reason
     if output != "raster":
@@ -788,6 +789,7 @@ async def _render_edit_job(
     instruction: str,
     source: str | bytes,
     source_url: str,
+    link_source: bool,
     w: int | None,
     h: int | None,
     context: str | None,
@@ -801,6 +803,8 @@ async def _render_edit_job(
     contract. ``w``/``h`` are None only for an external source with no
     ``dimensions``; then the edit keeps the provider's output size.
     ``regions31`` set means a FLUX 3.1 region edit; otherwise FLUX 3.
+    ``link_source`` False keeps ``source_url`` out of the attribution, which
+    becomes the public sidecar.
     """
     registry = _jobs.get_registry()
     latency_ms = _render_clock()
@@ -841,7 +845,7 @@ async def _render_edit_job(
         prompt_anchor=instruction,
         effective_prompt=edit_prompt,
         brand_context=context,
-        sources=[{"type": "reference_image", "href": source_url, "title": "edited image"}],
+        sources=[{"type": "reference_image", "href": source_url, "title": "edited image"}] if link_source else [],
         params={**params, "dimensions": f"{out_w}x{out_h}"},
     )
     cost_eur = (attribution.get("cost", {}) or {}).get("amount_eur")
@@ -1836,6 +1840,12 @@ async def edit_image(
         raise ToolError(
             f"INVALID_IMAGE: {image!r} is not a stored Bildsprache image or an https URL."
         )
+    # Our own image of another brand is not linked in the public sidecar. guest_image_ref also
+    # recognises the URL forms that go to the provider as external for the owner.
+    stored = local or resolve_stored_image(guest_image_ref(image))
+    link_source = stored is None or (
+        normalize_brand(stored.relative_to(storage_root).parts[0]) == (normalize_brand(context) or "gen")
+    )
 
     if dimensions:
         try:
@@ -1906,6 +1916,7 @@ async def edit_image(
             instruction=instruction,
             source=source,
             source_url=source_url,
+            link_source=link_source,
             w=size[0] if size else None,
             h=size[1] if size else None,
             context=context,
@@ -2170,6 +2181,11 @@ async def list_recent_generations(
     )
 
     generations = [e.to_public_dict() for e in entries]
+    if is_guest():  # older prompts hold a preset text that describes the other brand
+        others = [b for b in CANONICAL_BRANDS if b != settings.guest_brand]
+        for g in generations:
+            if any(b in g["prompt"].lower() for b in others):
+                g["prompt"] = ""
     # Effective (clamped) page size, mirroring GalleryIndex.filter_and_sort.
     effective_limit = max(0, min(limit, 500))
     effective_offset = max(0, offset)
@@ -2321,6 +2337,8 @@ async def get_image_result(
     record = await registry.wait_for(job_id, timeout=budget) if visible else None
     if record is not None:
         out = record.to_status_dict()
+        if is_guest() and not (out.get("ai_attribution") or {}).get("sources"):
+            out.pop("source_image", None)  # an edit without sources: the image is another brand's
         out["source"] = "registry"
         return GetImageResult(**out)
 

@@ -87,7 +87,7 @@ class JobRecord:
     error_category: str | None = None
     # Who pays, taken at dispatch: the detached render has no request to ask.
     caller: str = OWNER
-    # Estimated cost that is not in the ledger yet (running, or the write failed).
+    # Cost that is not in the ledger yet: the estimate while running, the real one if the write failed.
     reserved_eur: float = 0.0
 
     def latency_ms(self) -> int | None:
@@ -161,9 +161,12 @@ class JobRegistry:
     def get(self, job_id: str) -> JobRecord | None:
         return self._jobs.get(job_id)
 
-    def reserved_eur(self, caller: str) -> float:
-        """Estimated cost of ``caller``'s renders that the ledger doesn't hold yet."""
-        return sum(r.reserved_eur for r in self._jobs.values() if r.caller == caller)
+    def reserved_eur(self, caller: str, *, finished_only: bool = False) -> float:
+        """Cost of ``caller``'s renders that the ledger doesn't hold yet."""
+        return sum(
+            r.reserved_eur for r in self._jobs.values()
+            if r.caller == caller and not (finished_only and r.status == "pending")
+        )
 
     def release(self, job_id: str) -> None:
         """Drop a job's reservation: its cost is in the ledger, or it never ran."""

@@ -126,11 +126,11 @@ async def render_in_turn(job_id: str, org: str, render: Callable[[], Awaitable[A
     The estimate reserved at dispatch ignores quality, so parallel renders could pass the cap
     by several images; one at a time, only the last one can.
     """
+    registry = jobs.get_registry()
     async with _RENDER_LOCK:
         try:
-            check_cap(org)
+            check_cap(org, registry.reserved_eur(org, finished_only=True))  # those whose row was not written
         except ToolError as e:
-            registry = jobs.get_registry()
             registry.release(job_id)
             registry.mark_error(job_id, error=str(e), error_category="ToolError")
             raise

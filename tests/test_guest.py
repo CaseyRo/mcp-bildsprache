@@ -245,6 +245,43 @@ async def test_recent_generations_are_the_guests_brand(connect):
         assert (await _call(c, "list_recent_generations", offset=1))["total"] == 1
 
 
+async def test_an_older_prompt_that_names_the_other_brand_is_left_out(connect, tmp_path):
+    for name, prompt in (("old", "A desk. NO Casey botanical tokens."), ("new", "A desk.")):
+        (tmp_path / OWN / f"{name}-1x1.json").write_text(json.dumps({"prompt": prompt}))
+
+    async def prompts(key):
+        async with connect(key) as c:
+            out = await _call(c, "list_recent_generations", brand=OWN)
+        return {g["path"].split("/")[1][:3]: g["prompt"] for g in out["generations"]}
+
+    assert await prompts("guest-key") == {"old": "", "new": "A desk.", "a-1": ""}
+    assert (await prompts("owner-key"))["old"] == "A desk. NO Casey botanical tokens."
+
+
+@pytest.mark.parametrize(("image", "linked"), [
+    (f"{OWN}/a-1200x1200.webp", True),
+    ("https://example.org/p.jpg", True),
+    ("casey/a-1200x1200.webp", False),
+    ("https://IMG.Example.com:443/casey/a-1200x1200.webp", False),
+    ("https://mcp.example.com/casey/a-1200x1200.webp", False),
+])
+async def test_the_source_of_an_owners_edit_is_linked_unless_another_brands(connect, tmp_path, image, linked):
+    async with connect("owner-key") as c:
+        made = await _call(c, "edit_image", image=image, instruction="x", context=OWN)
+        assert made["source_image"].endswith(image.removeprefix("https://"))
+        job_id = next(iter(jobs.get_registry()._jobs))
+        assert (await _call(c, "get_image_result", job_id=job_id))["source_image"] == made["source_image"]
+    async with connect("guest-key") as c:
+        seen = await _call(c, "get_image_result", job_id=job_id)
+    sidecar = json.loads((tmp_path / OWN / "edit-x-1200x1200.json").read_text())
+    links = [s["href"] for s in sidecar["sources"]]
+    assert seen["hosted_url"] == made["hosted_url"]
+    assert links == [s["href"] for s in seen["ai_attribution"]["sources"]] == ([made["source_image"]] if linked else [])
+    assert seen.get("source_image") == (made["source_image"] if linked else None)
+    if not linked:
+        assert "casey" not in json.dumps([seen, sidecar]).lower()
+
+
 async def test_a_job_of_another_brand_looks_like_none(connect, monkeypatch):
     registry = jobs.get_registry()
     for job_id, brand in (("theirs", "casey"), ("nobrand", None), ("ours", "@yorizon")):
@@ -416,7 +453,18 @@ async def test_a_failed_ledger_write_still_counts(connect, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(ledger, "append_record", lambda *_a, **_kw: False)
             await _call(c, "generate_image", prompt="x")
-    assert jobs.get_registry().reserved_eur("acme") > 0
+    assert jobs.get_registry().reserved_eur("acme") == pytest.approx(0.92)  # the real cost, not the estimate
+
+
+async def test_a_failed_ledger_write_stops_the_queued_render(connect, env, monkeypatch):
+    _row(24.5, "acme")
+    monkeypatch.setattr(ledger, "append_record", lambda *_a, **_kw: False)
+    async with connect("guest-key") as c:
+        results = await asyncio.gather(
+            *(c.call_tool("generate_image", {"prompt": f"x{i}"}, raise_on_error=False) for i in range(3))
+        )
+    assert sorted(r.is_error for r in results) == [False, True, True]
+    assert env.await_count == 1
 
 
 async def test_an_unreadable_ledger_refuses_before_the_provider(connect, env, tmp_path):
@@ -435,10 +483,11 @@ async def test_a_render_without_usage_counts_at_its_estimate(connect, env):
         await _call(c, "generate_image", prompt="x")
         with pytest.raises(ToolError, match="MONTHLY_CAP_REACHED"):
             await c.call_tool("generate_image", {"prompt": "x"})
-    async with connect("owner-key") as c:
-        await _call(c, "edit_image", image=f"{OWN}/a-1200x1200.webp", instruction="x")
-    assert all(r["cost_estimate_eur"] > 0.01 for r in _rows())
+    assert _rows()[-1]["cost_estimate_eur"] > 0.01
     assert env.await_count == 1
+    async with connect("owner-key") as c:  # the owner's row keeps what the provider reported
+        await _call(c, "edit_image", image=f"{OWN}/a-1200x1200.webp", instruction="x")
+    assert _rows()[-1]["cost_estimate_eur"] == 0
 
 
 @pytest.mark.parametrize("dimensions", ["8193x100", "100x17000"])

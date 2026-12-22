@@ -74,6 +74,7 @@ Stdio mode has no auth. HTTP mode refuses to start without `MCP_BILDSPRACHE_API_
 - Images and jobs of another brand get the same answer as ones that don't exist. `edit_image` still takes an external https image.
 - A render is refused once this month's ledger cost plus what is running has reached the cap; the message names the cap and the reset date. Failed attempts, and renders whose provider reports no usage, count at their estimated cost. When the ledger can't be read and written, guest renders are refused. Guest renders run one at a time, so the cap can be passed by the cost of one image at most.
 - `dimensions` with an edge above 8192 px are refused. The owner's key has no such limit.
+- Tool descriptions and enums are the same for both keys, so the guest reads the other brand's name and the names of closed tools in them.
 
 ## Tools
 
