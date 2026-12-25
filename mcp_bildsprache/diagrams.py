@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from mcp_bildsprache.presets import (
+    CASEY_BENCH_CLAUSE,
     CASEY_PALETTE,
     CASEY_REGISTER_OVERLAYS,
 )
@@ -608,7 +609,8 @@ def compose_render_brief(
             )
         structure = f"{convention}\n\nDescription:\n{prompt}"
 
-    register_overlay = CASEY_REGISTER_OVERLAYS.get(register, "")
+    # The bench is a scene for images; a model would paint a desk around the chart.
+    register_overlay = CASEY_REGISTER_OVERLAYS.get(register, "").replace(f"{CASEY_BENCH_CLAUSE} ", "")
     parts = [
         structure,
         "",
