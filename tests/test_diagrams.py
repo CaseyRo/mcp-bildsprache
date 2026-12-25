@@ -322,7 +322,9 @@ class TestComposeRenderBrief:
             parsed=None, prompt="A simple workflow", format="flow", register="professional"
         )
         assert "Register: professional" in brief or "professional" in brief.lower()
-        assert "schematic" in brief.lower() or "workshop" in brief.lower()
+        assert "schematic" in brief.lower()
+        # The bench scene is for images only (COS-108).
+        assert "bench" not in brief.lower()
 
     def test_flow_convention_in_freetext_brief(self):
         brief = compose_render_brief(
