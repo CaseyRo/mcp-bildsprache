@@ -46,6 +46,15 @@ class TestGetPreset:
         assert "nordic" in preset
         assert "dunes" not in preset
 
+    def test_professional_register_is_an_engineers_bench(self):
+        preset = get_preset("casey", register="professional").lower()
+        assert "engineer's bench" in preset and "workshop frame" not in preset
+        for banned in ("no hand plane", "no chisel", "no wood shavings", "no apron"):
+            assert banned in preset
+        # Casey's portrait stays possible: people only when the prompt asks.
+        assert "no people or hands unless the prompt asks" in preset
+        assert "engineer's bench" not in get_preset("casey", register="personal").lower()
+
     def test_base_preset_has_no_place_line(self):
         assert "nordic" not in get_preset("casey").lower()
 

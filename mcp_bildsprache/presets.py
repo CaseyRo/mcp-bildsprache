@@ -123,6 +123,16 @@ _CASEY_PLACE_PROFESSIONAL: str = (
     "rooms with a window onto pines or open coast."
 )
 
+# Style lock for cdit-works.de (Casey, 10 Nov 2026, COS-98 / COS-108): the
+# workshop is an engineer's bench, never a joiner's. "Unless the prompt asks"
+# keeps identity scenes (his portrait) possible in this register.
+_CASEY_BENCH_CLAUSE: str = (
+    "Composition: an engineer's bench in soft Brandenburg window light, the "
+    "thing being built and the plan for it, what-I-shipped detail. Never a "
+    "woodworking shop: no hand plane, no chisel, no wood shavings, no apron. "
+    "No people or hands unless the prompt asks for them."
+)
+
 _CASEY_REGISTER_PERSONAL: str = (
     "Register: personal (recognition surface — who Casey is). "
     "Mood: warmer, kitchen-table, late-afternoon light, intimate framing. "
@@ -135,7 +145,7 @@ _CASEY_REGISTER_PERSONAL: str = (
 _CASEY_REGISTER_PROFESSIONAL: str = (
     "Register: professional (verification surface — what Casey ships). "
     "Mood: crisper, schematic clarity, neutral light, restrained composition. "
-    "Composition: workshop frame, tools, what-I-shipped detail. "
+    f"{_CASEY_BENCH_CLAUSE} "
     "Anchor refs: Anthropic (thoughtfulness), Apple (careful innovation), "
     "Patagonia (values-beyond-profit). Higher contrast, more white space, "
     "tool-and-object focus. "
