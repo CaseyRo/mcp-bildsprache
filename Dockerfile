@@ -1,6 +1,6 @@
 # /health git_commit. Builds from a git clone keep .git in the context;
 # without one (tarball, worktree) this records "unknown".
-FROM alpine/git:2.54.0 AS rev
+FROM alpine/git:v2.54.1 AS rev
 RUN --mount=type=bind,target=/src \
     git -c safe.directory='*' -C /src rev-parse --short HEAD > /git_commit 2>/dev/null \
     || echo unknown > /git_commit
