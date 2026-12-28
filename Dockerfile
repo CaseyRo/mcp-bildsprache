@@ -5,7 +5,7 @@ RUN --mount=type=bind,target=/src \
     git -c safe.directory='*' -C /src rev-parse --short HEAD > /git_commit 2>/dev/null \
     || echo unknown > /git_commit
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # ca-certificates: httpx2 (fastmcp 4) uses the OS trust store.
 RUN apt-get update && \
