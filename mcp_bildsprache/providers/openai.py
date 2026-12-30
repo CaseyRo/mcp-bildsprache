@@ -119,12 +119,11 @@ def check_options(model: str, quality: str, background: str, output_format: str 
         raise ValueError(f"openai: unsupported background '{background}'")
 
 
-# Tier-1 OpenAI rate limit is 5 IPM. Serialise dispatch at the process level
-# so concurrent MCP calls don't fan-out and burn the per-minute budget faster
-# than the backoff loop can recover. One process-wide gate covers both
-# /generations and /edits because the 5 IPM ceiling is shared across the
-# images surface.
-_OPENAI_DISPATCH_LOCK = asyncio.Semaphore(1)
+# Tier-1 OpenAI rate limit is 5 IPM, shared by /generations and /edits, so one
+# process-wide gate covers both. Two renders at a time stay under it at the
+# usual 30 to 60 s per image; the backoff catches a burst of fast ones.
+# shortcut: 2 fits the lowest tier, raise it after checking the account's limits page
+_OPENAI_DISPATCH_LOCK = asyncio.Semaphore(2)
 
 
 class OpenAISizeError(ValueError):

@@ -10,6 +10,8 @@ import pytest
 from fastmcp.exceptions import ToolError
 from PIL import Image
 
+from mcp_bildsprache.providers.bfl import BFLError
+from mcp_bildsprache.providers.openai import OpenAIRateLimited
 from mcp_bildsprache.storage import StorageError
 from mcp_bildsprache.types import ProviderResult
 
@@ -1323,6 +1325,20 @@ class TestGenerationLedgerWiring:
         assert "latency_ms" in rec
         assert rec["hosted_url"] == result["hosted_url"]
         assert "output" not in rec  # raster lines stay as they were (COS-21)
+
+    @pytest.mark.parametrize(
+        ("exc", "outcome"),
+        [
+            (OpenAIRateLimited("openai: 429 after retry budget exhausted"), "provider_error"),
+            (BFLError("bfl: 429 after retry budget exhausted"), "provider_error"),
+            (TimeoutError("bfl: edit not ready"), "timeout"),
+            (RuntimeError("boom"), "other"),
+        ],
+    )
+    def test_rate_limits_count_as_provider_errors(self, exc, outcome):
+        from mcp_bildsprache.server import _classify_generation_error
+
+        assert _classify_generation_error(exc) == (outcome, type(exc).__name__)
 
     @pytest.mark.anyio
     async def test_failure_writes_exactly_one_line(

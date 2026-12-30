@@ -7,6 +7,7 @@ statuses, 429 backoff, and the missing-key guard.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 
@@ -170,6 +171,21 @@ class TestEditFlux3:
         _ok_flow(httpx_mock, pending=0)
         result = await edit_flux3("p", b"x")
         assert result.image_data == b"edited"
+
+    async def test_two_jobs_run_at_a_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        in_flight, seen = 0, []
+
+        async def _job(*_args) -> tuple[httpx.Response, dict]:
+            nonlocal in_flight
+            in_flight += 1
+            seen.append(in_flight)
+            await asyncio.sleep(0.01)
+            in_flight -= 1
+            return httpx.Response(200, content=b"edited"), {}
+
+        monkeypatch.setattr(bfl, "_run_job", _job)
+        await asyncio.gather(*(edit_flux3("p", b"x") for _ in range(4)))
+        assert len(seen) == 4 and max(seen) == 2
 
     async def test_missing_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from mcp_bildsprache.config import settings

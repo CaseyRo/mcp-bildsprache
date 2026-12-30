@@ -67,6 +67,10 @@ _POLL_INTERVAL_S = 1.5
 # Edits run on a detached job (CDI-1266), so the portal budget doesn't apply;
 # BFL warns 4K can take several minutes.
 _POLL_TIMEOUT_S = 300.0
+# FLUX 3 jobs in flight, submit to download. Edits sent as a batch ran out of 429
+# retries well under BFL's documented 24 active tasks. FLUX 3.1 edits take about
+# 7 s, showed no 429s and don't wait here.
+_FLUX3_JOBS = asyncio.Semaphore(2)
 _FAILED_STATUSES = ("Error", "Failed", "Request Moderated", "Content Moderated", "Task not found")
 
 
@@ -250,7 +254,8 @@ async def edit_flux3(
         # Grounding sends the prompt to web/image search; an edit never needs it.
         "grounding": False,
     }
-    img, result = await _run_job(FLUX3_URL, payload, api_key)
+    async with _FLUX3_JOBS:
+        img, result = await _run_job(FLUX3_URL, payload, api_key)
 
     usd = RESOLUTION_USD[resolution]
     return ProviderResult(
