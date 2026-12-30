@@ -321,17 +321,15 @@ class TestRateLimitBackoff:
 
 
 class TestDispatchSemaphore:
-    """3.5: per-process semaphore serialises OpenAI dispatch (Tier 1 posture)."""
+    """3.5: per-process semaphore caps OpenAI dispatch at two (Tier 1 posture)."""
 
-    async def test_semaphore_serialises_concurrent_calls(
+    async def test_two_calls_run_at_a_time(
         self, httpx_mock: HTTPXMock
     ) -> None:
         import asyncio
 
-        # Two slow responses — if calls fanned out in parallel, total elapsed
-        # would be ~0.2s; serial dispatch yields ~0.4s. We assert the serial
-        # ordering by checking max-in-flight observed in a counter, not
-        # wall-clock (more deterministic under CI variability).
+        # We check the max-in-flight observed in a counter, not wall-clock
+        # (more deterministic under CI variability).
         in_flight = 0
         max_in_flight = 0
         lock = asyncio.Lock()
@@ -361,8 +359,7 @@ class TestDispatchSemaphore:
             generate_openai("c"),
         )
         assert all(r.model for r in results)
-        # Tier 1 = serial only. If parallel had been allowed, this would be > 1.
-        assert max_in_flight == 1, f"expected serial dispatch, saw {max_in_flight} concurrent"
+        assert max_in_flight == 2, f"expected two at a time, saw {max_in_flight} concurrent"
 
 
 class TestReferenceImages:

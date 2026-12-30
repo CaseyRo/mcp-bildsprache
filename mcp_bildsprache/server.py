@@ -86,6 +86,7 @@ from mcp_bildsprache.presets import (
 from mcp_bildsprache.providers.bfl import (
     FLUX3_MODEL,
     FLUX31_MODEL,
+    BFLError,
     Region,
     compose_edit_prompt,
     cost_model_31,
@@ -97,7 +98,11 @@ from mcp_bildsprache.providers.bfl import (
     takes_flux31,
 )
 from mcp_bildsprache.providers.gemini import GEMINI_MAX_CHARACTER_REFS, generate_gemini
-from mcp_bildsprache.providers.openai import GIF_MODELS, generate_openai
+from mcp_bildsprache.providers.openai import (
+    GIF_MODELS,
+    OpenAIRateLimited,
+    generate_openai,
+)
 from mcp_bildsprache.providers.openai import IMAGE_MODELS as OPENAI_MODELS
 from mcp_bildsprache.providers.openai import check_options as check_openai_options
 from mcp_bildsprache.storage import (
@@ -205,7 +210,7 @@ def _classify_generation_error(exc: BaseException) -> tuple[str, str]:
     """Map a generation-path exception to (ledger_outcome, error_category).
 
     Used so the outcome ledger (CDI-1264) records a *truthful* outcome on the
-    failure path: provider 4xx/5xx → ``provider_error``; a render exceeding its
+    failure path: provider 4xx/5xx, rate limits included → ``provider_error``; a render exceeding its
     window (TimeoutError / asyncio cancellation timeout) → ``timeout``; a
     closed/broken streamable-HTTP stream → ``teardown_closed_stream``; anything
     else → ``other``. ``error_category`` is the concrete exception class name
@@ -216,6 +221,8 @@ def _classify_generation_error(exc: BaseException) -> tuple[str, str]:
         return "teardown_closed_stream", category
     if isinstance(exc, TimeoutError):  # builtin (== asyncio.TimeoutError on 3.11+)
         return "timeout", category
+    if isinstance(exc, (OpenAIRateLimited, BFLError)):  # 429s after the retries, FLUX refusals
+        return "provider_error", category
     name_lower = category.lower()
     if "timeout" in name_lower:
         return "timeout", category
@@ -2035,7 +2042,7 @@ async def list_models() -> ModelsResult:
                 "controls, by explicit model only. Default quality: medium."
             ),
             "cost": "usage-based, same token rates for every model (real figure in ai_attribution)",
-            "rate_limit": "Tier 1: 5 IPM / 100K TPM (sequential dispatch)",
+            "rate_limit": "Tier 1: 5 IPM / 100K TPM (two renders at a time)",
             "status": "available",
             "outputs": {
                 "raster": "default: WebP",
